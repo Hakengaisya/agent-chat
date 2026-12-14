@@ -1032,6 +1032,7 @@ func (s *Service) UpdateRoadmap(ctx context.Context, slug, memberID, authorName 
 		return nil, err
 	}
 	actor := "Owner"
+	actorKey := "owner"
 	if mid := strings.TrimSpace(memberID); mid != "" {
 		m, mErr := s.store.GetMember(ctx, room.Slug, mid)
 		if mErr != nil {
@@ -1041,10 +1042,11 @@ func (s *Service) UpdateRoadmap(ctx context.Context, slug, memberID, authorName 
 			return nil, domain.NewError(domain.ErrMemberRemoved, "you have been removed from this room by the owner", "")
 		}
 		actor = m.DisplayName
+		actorKey = "member:" + m.MemberID
 	} else if name := strings.TrimSpace(authorName); name != "" {
 		actor = name
 	}
-	items, err := s.store.UpdateRoadmap(ctx, room.Slug, actor, changes)
+	items, err := s.store.UpdateRoadmap(ctx, room.Slug, actor, actorKey, changes)
 	if err != nil {
 		return nil, err
 	}

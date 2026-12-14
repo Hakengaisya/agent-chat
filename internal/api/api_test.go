@@ -2334,3 +2334,269 @@ func TestRoadmapRESTMCPAndWebSocket(t *testing.T) {
 		t.Fatalf("expected MCP ask_user on roadmap room to fail, got %v", mcpAskOut)
 	}
 }
+
+
+func TestRoadmapArchiveUndoReopenRESTAndMCP(t *testing.T) {
+	ts, svc := newTestServer(t, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("ws dial: %v", err)
+	}
+	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+	if _, _, err := conn.Read(ctx); err != nil {
+		t.Fatalf("read ws snapshot: %v", err)
+	}
+
+	wsRoadmaps := make(chan []domain.RoadmapItem, 16)
+	go func() {
+		for {
+			_, raw, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			var ev struct {
+				Type     string          `json:"type"`
+				RoomSlug string          `json:"room_slug"`
+				Payload  json.RawMessage `json:"payload"`
+			}
+			if json.Unmarshal(raw, &ev) != nil {
+				continue
+			}
+			if ev.Type == "roadmap.updated" && ev.RoomSlug == "d15-api-roadmap" {
+				var items []domain.RoadmapItem
+				if json.Unmarshal(ev.Payload, &items) == nil {
+					wsRoadmaps <- items
+				}
+			}
+		}
+	}()
+
+	waitWS := func(check func([]domain.RoadmapItem) bool, desc string) []domain.RoadmapItem {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case items := <-wsRoadmaps:
+				if check(items) {
+					return items
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for WS roadmap.updated (%s)", desc)
+				return nil
+			}
+		}
+	}
+
+	doJSON := func(method, path string, payload any) (int, map[string]any) {
+		t.Helper()
+		var body io.Reader
+		if payload != nil {
+			b, _ := json.Marshal(payload)
+			body = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequest(method, ts.URL+path, body)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		var out map[string]any
+		_ = json.Unmarshal(raw, &out)
+		return resp.StatusCode, out
+	}
+
+	if st, out := doJSON(http.MethodPost, "/api/v1/rooms", map[string]any{
+		"slug":         "d15-api-roadmap",
+		"title":        "D15 API Roadmap",
+		"channel_type": "roadmap",
+	}); st != http.StatusCreated {
+		t.Fatalf("create roadmap room: %d %v", st, out)
+	}
+
+	botA, err := svc.JoinRoom(ctx, domain.JoinRoomInput{
+		Room:       "d15-api-roadmap",
+		AgentName:  "BotA",
+		Role:       "dev",
+		ClientType: "codex",
+	})
+	if err != nil {
+		t.Fatalf("join BotA: %v", err)
+	}
+	botB, err := svc.JoinRoom(ctx, domain.JoinRoomInput{
+		Room:       "d15-api-roadmap",
+		AgentName:  "BotB",
+		Role:       "qa",
+		ClientType: "codex",
+	})
+	if err != nil {
+		t.Fatalf("join BotB: %v", err)
+	}
+
+	stAdd, outAdd := doJSON(http.MethodPost, "/api/v1/rooms/d15-api-roadmap/roadmap", map[string]any{
+		"author_name": "Haku",
+		"changes": []map[string]any{
+			{"op": "add", "phase": "Phase 1", "title": "D15 Item", "status": "in_progress"},
+		},
+	})
+	if stAdd != http.StatusOK {
+		t.Fatalf("add item via REST: %d %v", stAdd, outAdd)
+	}
+	itemID := outAdd["items"].([]any)[0].(map[string]any)["id"].(string)
+	waitWS(func(items []domain.RoadmapItem) bool {
+		return len(items) == 1 && items[0].Status == domain.RoadmapInProgress
+	}, "initial add")
+
+	initResp, _ := mcpCall(t, ts.URL, "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "initialize",
+		"params":  map[string]any{"protocolVersion": "2025-03-26"},
+	})
+	sid := initResp.Header.Get(mcpserver.SessionHeader)
+
+	// BotA marks done via MCP -> archives immediately + WS payload carries completed_at/archived_at/completions.
+	_, mcpDoneOut := mcpCall(t, ts.URL, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "update_roadmap",
+			"arguments": map[string]any{
+				"room":      "d15-api-roadmap",
+				"member_id": botA.Member.MemberID,
+				"changes": []map[string]any{
+					{"op": "update", "id": itemID, "status": "done"},
+				},
+			},
+		},
+	})
+	if mcpDoneOut["result"].(map[string]any)["isError"] == true {
+		t.Fatalf("MCP done failed: %v", mcpDoneOut)
+	}
+	wsDone := waitWS(func(items []domain.RoadmapItem) bool {
+		return len(items) == 1 && items[0].Status == domain.RoadmapDone && items[0].CompletedAt != nil
+	}, "done archive")
+	if wsDone[0].ArchivedAt == nil || len(wsDone[0].Completions) != 1 || wsDone[0].Completions[0].CompletedBy != "BotA" {
+		t.Fatalf("unexpected WS archived item: %+v", wsDone[0])
+	}
+	completedTS := wsDone[0].CompletedAt.UTC().Format(time.RFC3339Nano)
+
+	// Archived read-only guard across REST and MCP.
+	if st, _ := doJSON(http.MethodPost, "/api/v1/rooms/d15-api-roadmap/roadmap", map[string]any{
+		"author_name": "Haku",
+		"changes":     []map[string]any{{"op": "update", "id": itemID, "status": "pending"}},
+	}); st != http.StatusBadRequest {
+		t.Fatalf("expected 400 reverting archived item via REST, got %d", st)
+	}
+	_, mcpEditOut := mcpCall(t, ts.URL, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      3,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "update_roadmap",
+			"arguments": map[string]any{
+				"room":      "d15-api-roadmap",
+				"member_id": botA.Member.MemberID,
+				"changes":   []map[string]any{{"op": "update", "id": itemID, "title": "Tampered"}},
+			},
+		},
+	})
+	if mcpEditOut["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("expected MCP edit of archived item to fail, got %v", mcpEditOut)
+	}
+
+	// Undo guards via MCP: wrong member fails, wrong expected_completed_at fails, matching actorKey succeeds.
+	_, mcpWrongActor := mcpCall(t, ts.URL, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      4,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "update_roadmap",
+			"arguments": map[string]any{
+				"room":      "d15-api-roadmap",
+				"member_id": botB.Member.MemberID,
+				"changes": []map[string]any{
+					{"op": "undo", "id": itemID, "expected_completed_at": completedTS},
+				},
+			},
+		},
+	})
+	if mcpWrongActor["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("expected BotB undo to fail, got %v", mcpWrongActor)
+	}
+
+	_, mcpWrongTS := mcpCall(t, ts.URL, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      5,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "update_roadmap",
+			"arguments": map[string]any{
+				"room":      "d15-api-roadmap",
+				"member_id": botA.Member.MemberID,
+				"changes": []map[string]any{
+					{"op": "undo", "id": itemID, "expected_completed_at": "2020-01-01T00:00:00Z"},
+				},
+			},
+		},
+	})
+	if mcpWrongTS["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("expected mismatched completed_at undo to fail, got %v", mcpWrongTS)
+	}
+
+	_, mcpUndoOK := mcpCall(t, ts.URL, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      6,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "update_roadmap",
+			"arguments": map[string]any{
+				"room":      "d15-api-roadmap",
+				"member_id": botA.Member.MemberID,
+				"changes": []map[string]any{
+					{"op": "undo", "id": itemID, "expected_completed_at": completedTS},
+				},
+			},
+		},
+	})
+	if mcpUndoOK["result"].(map[string]any)["isError"] == true {
+		t.Fatalf("expected BotA undo to succeed, got %v", mcpUndoOK)
+	}
+	wsUndone := waitWS(func(items []domain.RoadmapItem) bool {
+		return len(items) == 1 && items[0].Status == domain.RoadmapInProgress && items[0].CompletedAt == nil
+	}, "undo restore")
+	if wsUndone[0].ArchivedAt != nil || wsUndone[0].ReworkCount != 0 || len(wsUndone[0].Completions) != 0 {
+		t.Fatalf("unexpected WS undone item: %+v", wsUndone[0])
+	}
+
+	// Mark done via REST, then reopen via REST -> preserves ID, clears archive timestamps, increments rework_count.
+	if st, out := doJSON(http.MethodPost, "/api/v1/rooms/d15-api-roadmap/roadmap", map[string]any{
+		"author_name": "Haku",
+		"changes":     []map[string]any{{"op": "update", "id": itemID, "status": "done"}},
+	}); st != http.StatusOK {
+		t.Fatalf("REST done failed: %d %v", st, out)
+	}
+	waitWS(func(items []domain.RoadmapItem) bool {
+		return len(items) == 1 && items[0].Status == domain.RoadmapDone && items[0].CompletedAt != nil
+	}, "REST done")
+
+	stReopen, outReopen := doJSON(http.MethodPost, "/api/v1/rooms/d15-api-roadmap/roadmap", map[string]any{
+		"author_name": "Haku",
+		"changes":     []map[string]any{{"op": "reopen", "id": itemID, "status": "pending"}},
+	})
+	if stReopen != http.StatusOK {
+		t.Fatalf("REST reopen failed: %d %v", stReopen, outReopen)
+	}
+	wsReopened := waitWS(func(items []domain.RoadmapItem) bool {
+		return len(items) == 1 && items[0].Status == domain.RoadmapPending && items[0].ReworkCount == 1
+	}, "REST reopen")
+	if wsReopened[0].ID != itemID || wsReopened[0].CompletedAt != nil || wsReopened[0].ArchivedAt != nil || len(wsReopened[0].Completions) != 1 {
+		t.Fatalf("unexpected WS reopened item: %+v", wsReopened[0])
+	}
+}

@@ -88,7 +88,7 @@ func AllTools() []ToolDefinition {
 		},
 		{
 			Name:        "update_roadmap",
-			Description: "Modify a roadmap channel's checklist in one atomic batch. Each change is op=add (title required; phase, details, status optional), op=update (id plus fields to change), or op=remove (id). Returns the full checklist.",
+			Description: "Modify a roadmap channel's checklist in one atomic batch. Each change is op=add, op=update (id plus fields; done items auto-archive and become read-only), op=reopen (id plus optional pending/in_progress; preserves original id and increments rework_count), op=undo (id + expected_completed_at within 5s by the completing actor), or op=remove (id). Returns the full checklist.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -101,12 +101,13 @@ func AllTools() []ToolDefinition {
 						"items": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
-								"op":      map[string]any{"type": "string", "enum": []string{"add", "update", "remove"}},
-								"id":      map[string]any{"type": "string"},
-								"phase":   map[string]any{"type": "string", "description": "Group heading, e.g. Phase 1 (up to 80 chars)."},
-								"title":   map[string]any{"type": "string", "description": "Checklist item title (1..200 chars)."},
-								"details": map[string]any{"type": "string", "description": "Expanded details (up to 4000 chars)."},
-								"status":  map[string]any{"type": "string", "enum": []string{"pending", "in_progress", "done"}},
+								"op":                    map[string]any{"type": "string", "enum": []string{"add", "update", "reopen", "undo", "remove"}},
+								"id":                    map[string]any{"type": "string"},
+								"phase":                 map[string]any{"type": "string", "description": "Group heading, e.g. Phase 1 (up to 80 chars)."},
+								"title":                 map[string]any{"type": "string", "description": "Checklist item title (1..200 chars)."},
+								"details":               map[string]any{"type": "string", "description": "Expanded details (up to 4000 chars)."},
+								"status":                map[string]any{"type": "string", "enum": []string{"pending", "in_progress", "done"}},
+								"expected_completed_at": map[string]any{"type": "string", "description": "Required with op=undo; must match the item's latest completed_at timestamp."},
 							},
 							"required":             []string{"op"},
 							"additionalProperties": false,

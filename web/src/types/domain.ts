@@ -18,6 +18,12 @@ export type ChannelType =
 
 export type RoadmapStatus = "pending" | "in_progress" | "done";
 
+export interface RoadmapCompletion {
+  completed_at?: string;
+  completed_by?: string;
+  unknown_date?: boolean;
+}
+
 export interface RoadmapItem {
   id: string;
   phase: string;
@@ -27,15 +33,20 @@ export interface RoadmapItem {
   position: number;
   updated_by?: string;
   updated_at: string;
+  completed_at?: string;
+  archived_at?: string;
+  rework_count?: number;
+  completions?: RoadmapCompletion[];
 }
 
 export interface RoadmapChange {
-  op: "add" | "update" | "remove";
+  op: "add" | "update" | "reopen" | "undo" | "remove";
   id?: string;
   phase?: string;
   title?: string;
   details?: string;
   status?: RoadmapStatus;
+  expected_completed_at?: string;
 }
 
 export interface Room {
@@ -493,6 +504,15 @@ export function parseWSEvent(raw: unknown): WSEvent | null {
   }
 }
 
+function isRoadmapCompletion(value: unknown): value is RoadmapCompletion {
+  if (!isRecord(value)) return false;
+  return (
+    (value.completed_at === undefined || typeof value.completed_at === "string") &&
+    (value.completed_by === undefined || typeof value.completed_by === "string") &&
+    (value.unknown_date === undefined || typeof value.unknown_date === "boolean")
+  );
+}
+
 function isRoadmapItem(value: unknown): value is RoadmapItem {
   if (!isRecord(value)) return false;
   return (
@@ -503,6 +523,11 @@ function isRoadmapItem(value: unknown): value is RoadmapItem {
     typeof value.position === "number" &&
     typeof value.updated_at === "string" &&
     (value.details === undefined || typeof value.details === "string") &&
-    (value.updated_by === undefined || typeof value.updated_by === "string")
+    (value.updated_by === undefined || typeof value.updated_by === "string") &&
+    (value.completed_at === undefined || typeof value.completed_at === "string") &&
+    (value.archived_at === undefined || typeof value.archived_at === "string") &&
+    (value.rework_count === undefined || typeof value.rework_count === "number") &&
+    (value.completions === undefined ||
+      (Array.isArray(value.completions) && value.completions.every(isRoadmapCompletion)))
   );
 }

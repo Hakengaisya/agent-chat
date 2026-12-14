@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -101,9 +102,16 @@ func (s *Store) ExportRoomMarkdown(ctx context.Context, slug string) (string, er
 			b.WriteString("_No roadmap items recorded yet._\n")
 			return b.String(), nil
 		}
-		var phaseOrder []string
+		var (
+			phaseOrder []string
+			archived   []domain.RoadmapItem
+		)
 		byPhase := make(map[string][]domain.RoadmapItem)
 		for _, it := range items {
+			if it.Status == domain.RoadmapDone || it.ArchivedAt != nil {
+				archived = append(archived, it)
+				continue
+			}
 			phase := it.Phase
 			if phase == "" {
 				phase = "General"
@@ -113,17 +121,71 @@ func (s *Store) ExportRoomMarkdown(ctx context.Context, slug string) (string, er
 			}
 			byPhase[phase] = append(byPhase[phase], it)
 		}
-		for _, phase := range phaseOrder {
-			fmt.Fprintf(&b, "### %s\n\n", phase)
-			for _, it := range byPhase[phase] {
-				box := "[ ]"
-				switch it.Status {
-				case domain.RoadmapInProgress:
-					box = "[~]"
-				case domain.RoadmapDone:
-					box = "[x]"
+		if len(phaseOrder) == 0 {
+			b.WriteString("_No active roadmap items._\n\n")
+		} else {
+			for _, phase := range phaseOrder {
+				fmt.Fprintf(&b, "### %s\n\n", phase)
+				for _, it := range byPhase[phase] {
+					box := "[ ]"
+					if it.Status == domain.RoadmapInProgress {
+						box = "[~]"
+					}
+					fmt.Fprintf(&b, "- %s %s", box, it.Title)
+					if it.ReworkCount > 0 {
+						fmt.Fprintf(&b, " [Rework x%d]", it.ReworkCount)
+					}
+					if it.UpdatedBy != "" {
+						fmt.Fprintf(&b, " _(updated by %s)_", it.UpdatedBy)
+					}
+					b.WriteString("\n")
+					if strings.TrimSpace(it.Details) != "" {
+						for _, line := range strings.Split(strings.TrimSpace(it.Details), "\n") {
+							fmt.Fprintf(&b, "  %s\n", line)
+						}
+					}
 				}
-				fmt.Fprintf(&b, "- %s %s", box, it.Title)
+				b.WriteString("\n")
+			}
+		}
+		if len(archived) > 0 {
+			sort.SliceStable(archived, func(i, j int) bool {
+				ti := archived[i].CompletedAt
+				if ti == nil {
+					ti = archived[i].ArchivedAt
+				}
+				tj := archived[j].CompletedAt
+				if tj == nil {
+					tj = archived[j].ArchivedAt
+				}
+				switch {
+				case ti != nil && tj != nil:
+					if !ti.Equal(*tj) {
+						return ti.After(*tj)
+					}
+				case ti != nil:
+					return true
+				case tj != nil:
+					return false
+				}
+				return archived[i].Position < archived[j].Position
+			})
+			b.WriteString("## Archived\n\n")
+			for _, it := range archived {
+				dateLabel := "(unknown date)"
+				if ts := it.CompletedAt; ts != nil {
+					dateLabel = ts.UTC().Format("2006-01-02")
+				} else if it.ArchivedAt != nil {
+					dateLabel = it.ArchivedAt.UTC().Format("2006-01-02")
+				}
+				fmt.Fprintf(&b, "- [x] %s", it.Title)
+				if it.Phase != "" {
+					fmt.Fprintf(&b, " (%s)", it.Phase)
+				}
+				fmt.Fprintf(&b, " — completed %s", dateLabel)
+				if it.ReworkCount > 0 {
+					fmt.Fprintf(&b, " [Rework x%d]", it.ReworkCount)
+				}
 				if it.UpdatedBy != "" {
 					fmt.Fprintf(&b, " _(updated by %s)_", it.UpdatedBy)
 				}
@@ -134,7 +196,6 @@ func (s *Store) ExportRoomMarkdown(ctx context.Context, slug string) (string, er
 					}
 				}
 			}
-			b.WriteString("\n")
 		}
 		return b.String(), nil
 	}

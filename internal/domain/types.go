@@ -421,29 +421,42 @@ const (
 	RoadmapPending         = "pending"
 	RoadmapInProgress      = "in_progress"
 	RoadmapDone            = "done"
+	RoadmapUndoWindow      = 5 * time.Second
 	MaxRoadmapItems        = 500
 	MaxRoadmapBatchChanges = 100
 )
 
+// RoadmapCompletion records a single completion pass so reopened items preserve full date history.
+type RoadmapCompletion struct {
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	CompletedBy string     `json:"completed_by,omitempty"`
+	UnknownDate bool       `json:"unknown_date,omitempty"`
+}
+
 type RoadmapItem struct {
-	ID        string    `json:"id"`
-	Phase     string    `json:"phase"`
-	Title     string    `json:"title"`
-	Details   string    `json:"details,omitempty"`
-	Status    string    `json:"status"`
-	Position  int       `json:"position"`
-	UpdatedBy string    `json:"updated_by,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID          string              `json:"id"`
+	Phase       string              `json:"phase"`
+	Title       string              `json:"title"`
+	Details     string              `json:"details,omitempty"`
+	Status      string              `json:"status"`
+	Position    int                 `json:"position"`
+	UpdatedBy   string              `json:"updated_by,omitempty"`
+	UpdatedAt   time.Time           `json:"updated_at"`
+	CompletedAt *time.Time          `json:"completed_at,omitempty"`
+	ArchivedAt  *time.Time          `json:"archived_at,omitempty"`
+	ReworkCount int                 `json:"rework_count,omitempty"`
+	Completions []RoadmapCompletion `json:"completions,omitempty"`
 }
 
 // RoadmapChange is one batch edit against a roadmap channel's items.
 type RoadmapChange struct {
-	Op      string  `json:"op"`
-	ID      string  `json:"id,omitempty"`
-	Phase   *string `json:"phase,omitempty"`
-	Title   *string `json:"title,omitempty"`
-	Details *string `json:"details,omitempty"`
-	Status  *string `json:"status,omitempty"`
+	Op                  string  `json:"op"`
+	ID                  string  `json:"id,omitempty"`
+	Phase               *string `json:"phase,omitempty"`
+	Title               *string `json:"title,omitempty"`
+	Details             *string `json:"details,omitempty"`
+	Status              *string `json:"status,omitempty"`
+	ExpectedCompletedAt *string `json:"expected_completed_at,omitempty"`
 }
 
 // Request / Result payloads across Hub, Store, MCP, and REST layers.

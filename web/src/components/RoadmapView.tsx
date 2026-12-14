@@ -2,16 +2,20 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Circle,
   Clock,
   ListChecks,
   Pencil,
   Plus,
+  RotateCcw,
   Trash2,
   X,
 } from "lucide-react";
 import {
   type RoadmapChange,
+  type RoadmapCompletion,
   type RoadmapItem,
   type RoadmapStatus,
   type Room,
@@ -26,6 +30,14 @@ interface RoadmapViewProps {
   onNotify: (msg: string) => void;
 }
 
+interface UndoBannerState {
+  id: string;
+  title: string;
+  completedAt: string;
+}
+
+const UNDO_WINDOW_MS = 5000;
+
 const NEXT_STATUS: Record<RoadmapStatus, RoadmapStatus> = {
   pending: "in_progress",
   in_progress: "done",
@@ -38,6 +50,10 @@ const STATUS_LABEL: Record<RoadmapStatus, string> = {
   done: "Done",
 };
 
+function isArchivedItem(item: RoadmapItem): boolean {
+  return item.status === "done" || Boolean(item.archived_at);
+}
+
 function formatRoadmapTimestamp(iso: string): string {
   if (!iso) return "";
   const d = new Date(iso);
@@ -48,6 +64,38 @@ function formatRoadmapTimestamp(iso: string): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+function formatCompletionDate(iso?: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) {
+    return iso.slice(0, 10);
+  }
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function completionSortTime(item: RoadmapItem): number {
+  const iso = item.completed_at ?? item.archived_at ?? "";
+  if (!iso) return -1;
+  const ts = Date.parse(iso);
+  return Number.isNaN(ts) ? -1 : ts;
+}
+
+function getCompletionRecords(item: RoadmapItem): RoadmapCompletion[] {
+  if (item.completions && item.completions.length > 0) {
+    return item.completions;
+  }
+  if (item.completed_at) {
+    return [{ completed_at: item.completed_at, completed_by: item.updated_by }];
+  }
+  if (item.status === "done") {
+    return [{ unknown_date: true }];
+  }
+  return [];
 }
 
 export const RoadmapView: React.FC<RoadmapViewProps> = ({
@@ -78,6 +126,28 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
   const [editStatus, setEditStatus] = useState<RoadmapStatus>("pending");
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [archivedExpanded, setArchivedExpanded] = useState(false);
+  const [undoState, setUndoState] = useState<UndoBannerState | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+
+  const clearUndoTimer = useCallback(() => {
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearUndoTimer();
+    };
+  }, [clearUndoTimer]);
+
+  useEffect(() => {
+    clearUndoTimer();
+    setUndoState(null);
+    setArchivedExpanded(false);
+  }, [room.slug, clearUndoTimer]);
 
   useEffect(() => {
     let cancelled = false;
@@ -116,8 +186,8 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
   }, [update]);
 
   const applyChanges = useCallback(
-    async (changes: RoadmapChange[]) => {
-      if (busy || room.archived) return;
+    async (changes: RoadmapChange[]): Promise<RoadmapItem[] | null> => {
+      if (busy || room.archived) return null;
       const reqVersion = versionRef.current;
       setBusy(true);
       setError("");
@@ -130,12 +200,12 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
           initialLoadedRef.current = true;
           setItems(next);
         }
-        return true;
+        return next;
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : "Failed to update roadmap";
         setError(msg);
         onNotify(msg);
-        return false;
+        return null;
       } finally {
         setBusy(false);
       }
@@ -143,10 +213,25 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
     [authorName, busy, onNotify, room.archived, room.slug],
   );
 
+  const activeItems = useMemo(
+    () => items.filter((it) => !isArchivedItem(it)),
+    [items],
+  );
+
+  const archivedItems = useMemo(() => {
+    const list = items.filter(isArchivedItem);
+    list.sort((a, b) => {
+      const diff = completionSortTime(b) - completionSortTime(a);
+      if (diff !== 0) return diff;
+      return a.position - b.position;
+    });
+    return list;
+  }, [items]);
+
   const phases = useMemo(() => {
     const order: string[] = [];
     const groups = new Map<string, { rawPhase: string; items: RoadmapItem[] }>();
-    for (const item of items) {
+    for (const item of activeItems) {
       const label = item.phase || "General";
       let entry = groups.get(label);
       if (!entry) {
@@ -158,21 +243,39 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
     }
     return order.map((name) => {
       const group = groups.get(name)!;
-      const done = group.items.filter((it) => it.status === "done").length;
       return {
         name,
         rawPhase: group.rawPhase,
         items: group.items,
-        done,
       };
     });
-  }, [items]);
+  }, [activeItems]);
 
-  const doneCount = useMemo(
-    () => items.filter((it) => it.status === "done").length,
-    [items],
-  );
+  const doneCount = archivedItems.length;
   const progressPct = items.length > 0 ? Math.round((doneCount / items.length) * 100) : 0;
+
+  const armUndoBanner = useCallback(
+    (itemId: string, updatedList: RoadmapItem[] | null) => {
+      const saved = updatedList?.find((it) => it.id === itemId);
+      if (!saved?.completed_at) return;
+      clearUndoTimer();
+      const target: UndoBannerState = {
+        id: saved.id,
+        title: saved.title,
+        completedAt: saved.completed_at,
+      };
+      setUndoState(target);
+      undoTimerRef.current = window.setTimeout(() => {
+        setUndoState((cur) =>
+          cur && cur.id === target.id && cur.completedAt === target.completedAt
+            ? null
+            : cur,
+        );
+        undoTimerRef.current = null;
+      }, UNDO_WINDOW_MS);
+    },
+    [clearUndoTimer],
+  );
 
   const openAddForm = (initialPhase = "") => {
     setEditingId(null);
@@ -188,7 +291,7 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
     e.preventDefault();
     const title = addTitle.trim();
     if (!title) return;
-    const ok = await applyChanges([
+    const next = await applyChanges([
       {
         op: "add",
         phase: addPhase.trim(),
@@ -197,7 +300,7 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
         status: addStatus,
       },
     ]);
-    if (ok) {
+    if (next) {
       setShowAdd(false);
       setAddTitle("");
       setAddDetails("");
@@ -205,11 +308,38 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
   };
 
   const handleCycleStatus = async (item: RoadmapItem) => {
-    const next = NEXT_STATUS[item.status] ?? "pending";
-    await applyChanges([{ op: "update", id: item.id, status: next }]);
+    if (isArchivedItem(item)) return;
+    const nextStatus = NEXT_STATUS[item.status] ?? "pending";
+    const updated = await applyChanges([{ op: "update", id: item.id, status: nextStatus }]);
+    if (nextStatus === "done") {
+      armUndoBanner(item.id, updated);
+    }
+  };
+
+  const handleUndo = async () => {
+    if (!undoState) return;
+    const target = undoState;
+    clearUndoTimer();
+    setUndoState(null);
+    await applyChanges([
+      {
+        op: "undo",
+        id: target.id,
+        expected_completed_at: target.completedAt,
+      },
+    ]);
+  };
+
+  const handleReopen = async (item: RoadmapItem) => {
+    if (undoState?.id === item.id) {
+      clearUndoTimer();
+      setUndoState(null);
+    }
+    await applyChanges([{ op: "reopen", id: item.id, status: "pending" }]);
   };
 
   const startEdit = (item: RoadmapItem) => {
+    if (isArchivedItem(item)) return;
     setShowAdd(false);
     setConfirmDeleteId(null);
     setEditingId(item.id);
@@ -223,7 +353,7 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
     e.preventDefault();
     const title = editTitle.trim();
     if (!title) return;
-    const ok = await applyChanges([
+    const next = await applyChanges([
       {
         op: "update",
         id,
@@ -233,16 +363,23 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
         status: editStatus,
       },
     ]);
-    if (ok) {
+    if (next) {
       setEditingId(null);
+      if (editStatus === "done") {
+        armUndoBanner(id, next);
+      }
     }
   };
 
   const handleRemove = async (id: string) => {
-    const ok = await applyChanges([{ op: "remove", id }]);
-    if (ok) {
+    const next = await applyChanges([{ op: "remove", id }]);
+    if (next) {
       if (confirmDeleteId === id) setConfirmDeleteId(null);
       if (expandedId === id) setExpandedId(null);
+      if (undoState?.id === id) {
+        clearUndoTimer();
+        setUndoState(null);
+      }
     }
   };
 
@@ -283,6 +420,37 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
       {error && (
         <div className="roadmap-error" role="alert">
           {error}
+        </div>
+      )}
+
+      {undoState && !room.archived && (
+        <div className="roadmap-undo-banner" role="status" aria-live="polite">
+          <span className="roadmap-undo-text">
+            已归档「{undoState.title}」
+          </span>
+          <div className="roadmap-undo-actions">
+            <button
+              type="button"
+              className="btn btn-primary roadmap-undo-btn"
+              disabled={busy}
+              onClick={() => void handleUndo()}
+            >
+              <RotateCcw size={12} />
+              <span>撤销</span>
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => {
+                clearUndoTimer();
+                setUndoState(null);
+              }}
+              aria-label="Dismiss undo banner"
+              title="Dismiss"
+            >
+              <X size={13} />
+            </button>
+          </div>
         </div>
       )}
 
@@ -356,214 +524,387 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
           </div>
         </div>
       ) : (
-        <div className="roadmap-phases">
-          {phases.map((group) => (
-            <div key={group.name} className="roadmap-phase">
-              <div className="roadmap-phase-head">
-                <div className="roadmap-phase-title-wrap">
-                  <h3 className="roadmap-phase-title">{group.name}</h3>
-                  <span className="roadmap-phase-count tabular">
-                    {group.done} / {group.items.length}
-                  </span>
-                </div>
-                {!room.archived && (
-                  <button
-                    type="button"
-                    className="btn-ghost roadmap-phase-add"
-                    disabled={busy}
-                    onClick={() => openAddForm(group.rawPhase)}
-                  >
-                    <Plus size={12} />
-                    <span>Add to {group.name}</span>
-                  </button>
-                )}
-              </div>
-
-              <div className="roadmap-list">
-                {group.items.map((item) => {
-                  const isExpanded = expandedId === item.id;
-                  const isEditing = editingId === item.id;
-                  const isConfirmDelete = confirmDeleteId === item.id;
-
-                  if (isEditing) {
-                    return (
-                      <form
-                        key={item.id}
-                        className="roadmap-form roadmap-item-edit"
-                        onSubmit={(e) => void handleEditSubmit(e, item.id)}
+        <>
+          {phases.length > 0 ? (
+            <div className="roadmap-phases">
+              {phases.map((group) => (
+                <div key={group.name} className="roadmap-phase">
+                  <div className="roadmap-phase-head">
+                    <div className="roadmap-phase-title-wrap">
+                      <h3 className="roadmap-phase-title">{group.name}</h3>
+                      <span className="roadmap-phase-count tabular">
+                        {group.items.length}
+                      </span>
+                    </div>
+                    {!room.archived && (
+                      <button
+                        type="button"
+                        className="btn-ghost roadmap-phase-add"
+                        disabled={busy}
+                        onClick={() => openAddForm(group.rawPhase)}
                       >
-                        <div className="roadmap-form-grid">
-                          <input
-                            type="text"
-                            className="input"
-                            value={editPhase}
-                            disabled={busy}
-                            onChange={(e) => setEditPhase(e.target.value)}
-                            placeholder="Phase"
-                            maxLength={80}
-                            aria-label="Edit phase"
-                          />
-                          <select
-                            className="input"
-                            value={editStatus}
-                            disabled={busy}
-                            onChange={(e) => setEditStatus(e.target.value as RoadmapStatus)}
-                            aria-label="Edit status"
+                        <Plus size={12} />
+                        <span>Add to {group.name}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="roadmap-list">
+                    {group.items.map((item) => {
+                      const isExpanded = expandedId === item.id;
+                      const isEditing = editingId === item.id;
+                      const isConfirmDelete = confirmDeleteId === item.id;
+                      const completionRecords = getCompletionRecords(item);
+
+                      if (isEditing) {
+                        return (
+                          <form
+                            key={item.id}
+                            className="roadmap-form roadmap-item-edit"
+                            onSubmit={(e) => void handleEditSubmit(e, item.id)}
                           >
-                            <option value="pending">Pending</option>
-                            <option value="in_progress">In progress</option>
-                            <option value="done">Done</option>
-                          </select>
-                          <input
-                            type="text"
-                            className="input roadmap-form-title"
-                            value={editTitle}
-                            disabled={busy}
-                            onChange={(e) => setEditTitle(e.target.value)}
-                            placeholder="Item title..."
-                            maxLength={200}
-                            required
-                            autoFocus
-                            aria-label="Edit title"
-                          />
+                            <div className="roadmap-form-grid">
+                              <input
+                                type="text"
+                                className="input"
+                                value={editPhase}
+                                disabled={busy}
+                                onChange={(e) => setEditPhase(e.target.value)}
+                                placeholder="Phase"
+                                maxLength={80}
+                                aria-label="Edit phase"
+                              />
+                              <select
+                                className="input"
+                                value={editStatus}
+                                disabled={busy}
+                                onChange={(e) => setEditStatus(e.target.value as RoadmapStatus)}
+                                aria-label="Edit status"
+                              >
+                                <option value="pending">Pending</option>
+                                <option value="in_progress">In progress</option>
+                                <option value="done">Done</option>
+                              </select>
+                              <input
+                                type="text"
+                                className="input roadmap-form-title"
+                                value={editTitle}
+                                disabled={busy}
+                                onChange={(e) => setEditTitle(e.target.value)}
+                                placeholder="Item title..."
+                                maxLength={200}
+                                required
+                                autoFocus
+                                aria-label="Edit title"
+                              />
+                            </div>
+                            <textarea
+                              className="textarea"
+                              rows={2}
+                              value={editDetails}
+                              disabled={busy}
+                              onChange={(e) => setEditDetails(e.target.value)}
+                              placeholder="Details..."
+                              maxLength={4000}
+                              aria-label="Edit details"
+                            />
+                            <div className="roadmap-form-actions">
+                              <button
+                                type="button"
+                                className="btn"
+                                disabled={busy}
+                                onClick={() => setEditingId(null)}
+                              >
+                                <X size={13} />
+                                <span>Cancel</span>
+                              </button>
+                              <button
+                                type="submit"
+                                className="btn btn-primary"
+                                disabled={busy || !editTitle.trim()}
+                              >
+                                <Check size={13} />
+                                <span>Save</span>
+                              </button>
+                            </div>
+                          </form>
+                        );
+                      }
+
+                      return (
+                        <div
+                          key={item.id}
+                          className={`roadmap-item status-${item.status}`}
+                          data-roadmap-id={item.id}
+                        >
+                          <div className="roadmap-item-row">
+                            <button
+                              type="button"
+                              className={`roadmap-status-btn status-${item.status}`}
+                              disabled={busy || room.archived}
+                              onClick={() => void handleCycleStatus(item)}
+                              title={`${STATUS_LABEL[item.status]} — click to advance`}
+                              aria-label={`Status ${STATUS_LABEL[item.status]} for ${item.title}`}
+                            >
+                              {renderStatusIcon(item.status)}
+                            </button>
+
+                            <button
+                              type="button"
+                              className="roadmap-item-trigger"
+                              onClick={() =>
+                                setExpandedId((cur) => (cur === item.id ? null : item.id))
+                              }
+                              aria-expanded={isExpanded}
+                            >
+                              <span className="roadmap-item-title">{item.title}</span>
+                              {(item.rework_count ?? 0) > 0 && (
+                                <span className="roadmap-rework-badge tabular">
+                                  重做 ×{item.rework_count}
+                                </span>
+                              )}
+                              {item.details && !isExpanded && (
+                                <span className="roadmap-item-preview">{item.details}</span>
+                              )}
+                            </button>
+
+                            {!room.archived && (
+                              <div className="roadmap-item-actions">
+                                {isConfirmDelete ? (
+                                  <div className="roadmap-delete-confirm">
+                                    <button
+                                      type="button"
+                                      className="btn btn-danger roadmap-confirm-btn"
+                                      disabled={busy}
+                                      onClick={() => void handleRemove(item.id)}
+                                    >
+                                      确认删除
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn roadmap-confirm-btn"
+                                      disabled={busy}
+                                      onClick={() => setConfirmDeleteId(null)}
+                                    >
+                                      取消
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="icon-btn"
+                                      disabled={busy}
+                                      onClick={() => startEdit(item)}
+                                      title="Edit item"
+                                      aria-label={`Edit ${item.title}`}
+                                    >
+                                      <Pencil size={13} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="icon-btn"
+                                      disabled={busy}
+                                      onClick={() => setConfirmDeleteId(item.id)}
+                                      title="Remove item"
+                                      aria-label={`Remove ${item.title}`}
+                                    >
+                                      <Trash2 size={13} />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          {isExpanded && (
+                            <div className="roadmap-item-details">
+                              {item.details ? (
+                                <div className="roadmap-item-details-body">{item.details}</div>
+                              ) : (
+                                <div className="roadmap-item-details-empty">No details provided.</div>
+                              )}
+                              <div className="roadmap-item-meta">
+                                <span>ID: {item.id}</span>
+                                <span>Status: {STATUS_LABEL[item.status]}</span>
+                                {(item.rework_count ?? 0) > 0 && (
+                                  <span>重做次数: {item.rework_count}</span>
+                                )}
+                                {item.updated_by && <span>Updated by {item.updated_by}</span>}
+                                {item.updated_at && (
+                                  <span>{formatRoadmapTimestamp(item.updated_at)}</span>
+                                )}
+                              </div>
+                              {completionRecords.length > 0 && (
+                                <div className="roadmap-history">
+                                  <div className="roadmap-history-title">
+                                    完成记录 ({completionRecords.length})
+                                  </div>
+                                  <div className="roadmap-history-list">
+                                    {completionRecords.map((comp, idx) => (
+                                      <div
+                                        key={`${item.id}-comp-${idx}`}
+                                        className="roadmap-history-item"
+                                      >
+                                        <span className="tabular">#{idx + 1}</span>
+                                        <span>
+                                          {comp.unknown_date || !comp.completed_at
+                                            ? "日期未知"
+                                            : `${formatCompletionDate(comp.completed_at)} (${formatRoadmapTimestamp(comp.completed_at)})`}
+                                        </span>
+                                        {comp.completed_by && (
+                                          <span className="roadmap-history-by">
+                                            {comp.completed_by}
+                                          </span>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
-                        <textarea
-                          className="textarea"
-                          rows={2}
-                          value={editDetails}
-                          disabled={busy}
-                          onChange={(e) => setEditDetails(e.target.value)}
-                          placeholder="Details..."
-                          maxLength={4000}
-                          aria-label="Edit details"
-                        />
-                        <div className="roadmap-form-actions">
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="roadmap-active-empty">
+              All roadmap items are currently completed and archived below.
+            </div>
+          )}
+
+          {archivedItems.length > 0 && (
+            <div className="roadmap-archive">
+              <button
+                type="button"
+                className="roadmap-archive-toggle"
+                aria-expanded={archivedExpanded}
+                onClick={() => setArchivedExpanded((v) => !v)}
+              >
+                {archivedExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                <span className="roadmap-archive-label">
+                  Archive · 已完成 ({archivedItems.length})
+                </span>
+              </button>
+
+              {archivedExpanded && (
+                <div className="roadmap-list roadmap-archive-list">
+                  {archivedItems.map((item) => {
+                    const isExpanded = expandedId === item.id;
+                    const completionRecords = getCompletionRecords(item);
+                    const dateLabel = item.completed_at
+                      ? `完成于 ${formatCompletionDate(item.completed_at)}`
+                      : "日期未知";
+                    return (
+                      <div
+                        key={item.id}
+                        className="roadmap-item status-done roadmap-item-archived"
+                        data-roadmap-id={item.id}
+                      >
+                        <div className="roadmap-item-row">
                           <button
                             type="button"
-                            className="btn"
-                            disabled={busy}
-                            onClick={() => setEditingId(null)}
+                            className="roadmap-status-btn status-done"
+                            disabled
+                            title="Completed (archived)"
+                            aria-label={`Archived completed item ${item.title}`}
                           >
-                            <X size={13} />
-                            <span>Cancel</span>
+                            {renderStatusIcon("done")}
                           </button>
+
                           <button
-                            type="submit"
-                            className="btn btn-primary"
-                            disabled={busy || !editTitle.trim()}
+                            type="button"
+                            className="roadmap-item-trigger"
+                            onClick={() =>
+                              setExpandedId((cur) => (cur === item.id ? null : item.id))
+                            }
+                            aria-expanded={isExpanded}
                           >
-                            <Check size={13} />
-                            <span>Save</span>
+                            <span className="roadmap-item-title">{item.title}</span>
+                            <span className="roadmap-phase-pill">
+                              {item.phase || "General"}
+                            </span>
+                            <span className="roadmap-date-badge tabular">{dateLabel}</span>
+                            {(item.rework_count ?? 0) > 0 && (
+                              <span className="roadmap-rework-badge tabular">
+                                重做 ×{item.rework_count}
+                              </span>
+                            )}
                           </button>
-                        </div>
-                      </form>
-                    );
-                  }
 
-                  return (
-                    <div
-                      key={item.id}
-                      className={`roadmap-item status-${item.status}`}
-                      data-roadmap-id={item.id}
-                    >
-                      <div className="roadmap-item-row">
-                        <button
-                          type="button"
-                          className={`roadmap-status-btn status-${item.status}`}
-                          disabled={busy || room.archived}
-                          onClick={() => void handleCycleStatus(item)}
-                          title={`${STATUS_LABEL[item.status]} — click to advance`}
-                          aria-label={`Status ${STATUS_LABEL[item.status]} for ${item.title}`}
-                        >
-                          {renderStatusIcon(item.status)}
-                        </button>
-
-                        <button
-                          type="button"
-                          className="roadmap-item-trigger"
-                          onClick={() =>
-                            setExpandedId((cur) => (cur === item.id ? null : item.id))
-                          }
-                          aria-expanded={isExpanded}
-                        >
-                          <span className="roadmap-item-title">{item.title}</span>
-                          {item.details && !isExpanded && (
-                            <span className="roadmap-item-preview">{item.details}</span>
+                          {!room.archived && (
+                            <div className="roadmap-item-actions">
+                              <button
+                                type="button"
+                                className="btn roadmap-reopen-btn"
+                                disabled={busy}
+                                onClick={() => void handleReopen(item)}
+                                title="Reopen to pending and increment rework count"
+                              >
+                                <RotateCcw size={12} />
+                                <span>拉回重做</span>
+                              </button>
+                            </div>
                           )}
-                        </button>
+                        </div>
 
-                        {!room.archived && (
-                          <div className="roadmap-item-actions">
-                            {isConfirmDelete ? (
-                              <div className="roadmap-delete-confirm">
-                                <button
-                                  type="button"
-                                  className="btn btn-danger roadmap-confirm-btn"
-                                  disabled={busy}
-                                  onClick={() => void handleRemove(item.id)}
-                                >
-                                  确认删除
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn roadmap-confirm-btn"
-                                  disabled={busy}
-                                  onClick={() => setConfirmDeleteId(null)}
-                                >
-                                  取消
-                                </button>
-                              </div>
+                        {isExpanded && (
+                          <div className="roadmap-item-details">
+                            {item.details ? (
+                              <div className="roadmap-item-details-body">{item.details}</div>
                             ) : (
-                              <>
-                                <button
-                                  type="button"
-                                  className="icon-btn"
-                                  disabled={busy}
-                                  onClick={() => startEdit(item)}
-                                  title="Edit item"
-                                  aria-label={`Edit ${item.title}`}
-                                >
-                                  <Pencil size={13} />
-                                </button>
-                                <button
-                                  type="button"
-                                  className="icon-btn"
-                                  disabled={busy}
-                                  onClick={() => setConfirmDeleteId(item.id)}
-                                  title="Remove item"
-                                  aria-label={`Remove ${item.title}`}
-                                >
-                                  <Trash2 size={13} />
-                                </button>
-                              </>
+                              <div className="roadmap-item-details-empty">No details provided.</div>
+                            )}
+                            <div className="roadmap-item-meta">
+                              <span>ID: {item.id}</span>
+                              <span>Phase: {item.phase || "General"}</span>
+                              <span>Status: Archived Done</span>
+                              {(item.rework_count ?? 0) > 0 && (
+                                <span>重做次数: {item.rework_count}</span>
+                              )}
+                              {item.updated_by && <span>Updated by {item.updated_by}</span>}
+                            </div>
+                            {completionRecords.length > 0 && (
+                              <div className="roadmap-history">
+                                <div className="roadmap-history-title">
+                                  完成记录 ({completionRecords.length})
+                                </div>
+                                <div className="roadmap-history-list">
+                                  {completionRecords.map((comp, idx) => (
+                                    <div
+                                      key={`${item.id}-comp-${idx}`}
+                                      className="roadmap-history-item"
+                                    >
+                                      <span className="tabular">#{idx + 1}</span>
+                                      <span>
+                                        {comp.unknown_date || !comp.completed_at
+                                          ? "日期未知"
+                                          : `${formatCompletionDate(comp.completed_at)} (${formatRoadmapTimestamp(comp.completed_at)})`}
+                                      </span>
+                                      {comp.completed_by && (
+                                        <span className="roadmap-history-by">
+                                          {comp.completed_by}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
                             )}
                           </div>
                         )}
                       </div>
-
-                      {isExpanded && (
-                        <div className="roadmap-item-details">
-                          {item.details ? (
-                            <div className="roadmap-item-details-body">{item.details}</div>
-                          ) : (
-                            <div className="roadmap-item-details-empty">No details provided.</div>
-                          )}
-                          <div className="roadmap-item-meta">
-                            <span>Status: {STATUS_LABEL[item.status]}</span>
-                            {item.updated_by && <span>Updated by {item.updated_by}</span>}
-                            {item.updated_at && (
-                              <span>{formatRoadmapTimestamp(item.updated_at)}</span>
-                            )}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          ))}
-        </div>
+          )}
+        </>
       )}
     </section>
   );

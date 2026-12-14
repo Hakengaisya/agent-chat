@@ -528,6 +528,10 @@ func Open(ctx context.Context, dbPath string, opts ...OpenOption) (*Store, error
 		_ = writer.Close()
 		return nil, fmt.Errorf("migrate wake and roadmap state: %w", err)
 	}
+	if err := migrateRoadmapColumns(ctx, writer); err != nil {
+		_ = writer.Close()
+		return nil, err
+	}
 	for _, ddl := range cfg.extraSchemas {
 		if _, err := writer.ExecContext(ctx, ddl); err != nil {
 			_ = writer.Close()

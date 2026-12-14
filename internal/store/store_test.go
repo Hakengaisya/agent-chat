@@ -2367,13 +2367,13 @@ func TestRoadmapChannelLifecycleAtomicityAndGuards(t *testing.T) {
 	_, err = s.Roadmap(ctx, "general")
 	requireErrCode("read roadmap on general", err, domain.ErrInvalidArgument)
 	strPtr := func(v string) *string { return &v }
-	_, err = s.UpdateRoadmap(ctx, "general", "Haku", []domain.RoadmapChange{
+	_, err = s.UpdateRoadmap(ctx, "general", "Haku", "Haku", []domain.RoadmapChange{
 		{Op: "add", Title: strPtr("Invalid")},
 	})
 	requireErrCode("update roadmap on general", err, domain.ErrInvalidArgument)
 
 	// Atomic batch add.
-	items, err := s.UpdateRoadmap(ctx, "ops-roadmap", "Haku", []domain.RoadmapChange{
+	items, err := s.UpdateRoadmap(ctx, "ops-roadmap", "Haku", "Haku", []domain.RoadmapChange{
 		{
 			Op:      "add",
 			Phase:   strPtr("Phase 1"),
@@ -2400,7 +2400,7 @@ func TestRoadmapChannelLifecycleAtomicityAndGuards(t *testing.T) {
 	}
 
 	// Mixed batch rollback: valid add followed by nonexistent update rolls back all changes.
-	_, err = s.UpdateRoadmap(ctx, "ops-roadmap", "Planner", []domain.RoadmapChange{
+	_, err = s.UpdateRoadmap(ctx, "ops-roadmap", "Planner", "Planner", []domain.RoadmapChange{
 		{Op: "add", Title: strPtr("Should roll back")},
 		{Op: "update", ID: "rm_missing", Status: strPtr(domain.RoadmapDone)},
 	})
@@ -2414,7 +2414,7 @@ func TestRoadmapChannelLifecycleAtomicityAndGuards(t *testing.T) {
 	}
 
 	// Update status/details and remove temporary item.
-	updated, err := s.UpdateRoadmap(ctx, "ops-roadmap", "Planner", []domain.RoadmapChange{
+	updated, err := s.UpdateRoadmap(ctx, "ops-roadmap", "Planner", "Planner", []domain.RoadmapChange{
 		{Op: "update", ID: items[0].ID, Status: strPtr(domain.RoadmapDone)},
 		{Op: "update", ID: items[1].ID, Details: strPtr("Checklist view")},
 		{Op: "remove", ID: items[2].ID},
@@ -2426,12 +2426,20 @@ func TestRoadmapChannelLifecycleAtomicityAndGuards(t *testing.T) {
 		t.Fatalf("unexpected updated roadmap: %+v", updated)
 	}
 
-	// Export markdown formats phased checklist.
+	// Export markdown formats phased active checklist and sorted archived section.
 	md, err := s.ExportRoomMarkdown(ctx, "ops-roadmap")
 	if err != nil {
 		t.Fatalf("export roadmap markdown: %v", err)
 	}
-	for _, want := range []string{"## Roadmap", "### Phase 1", "- [x] Design schema _(updated by Planner)_", "  SQLite + domain", "### Phase 2", "- [ ] Ship Web UI"} {
+	todayUTC := time.Now().UTC().Format("2006-01-02")
+	for _, want := range []string{
+		"## Roadmap",
+		"### Phase 2",
+		"- [ ] Ship Web UI",
+		"## Archived",
+		"- [x] Design schema (Phase 1) — completed " + todayUTC + " _(updated by Planner)_",
+		"  SQLite + domain",
+	} {
 		if !strings.Contains(md, want) {
 			t.Fatalf("expected exported markdown to contain %q, got:\n%s", want, md)
 		}
@@ -2445,7 +2453,7 @@ func TestRoadmapChannelLifecycleAtomicityAndGuards(t *testing.T) {
 	if _, err := s.Roadmap(ctx, "ops-roadmap"); err != nil {
 		t.Fatalf("read archived roadmap: %v", err)
 	}
-	_, err = s.UpdateRoadmap(ctx, "ops-roadmap", "Haku", []domain.RoadmapChange{
+	_, err = s.UpdateRoadmap(ctx, "ops-roadmap", "Haku", "Haku", []domain.RoadmapChange{
 		{Op: "add", Title: strPtr("Blocked when archived")},
 	})
 	requireErrCode("update archived roadmap", err, domain.ErrInvalidArgument)
@@ -2463,11 +2471,11 @@ func TestRoadmapChannelLifecycleAtomicityAndGuards(t *testing.T) {
 		batch100[i] = domain.RoadmapChange{Op: "add", Title: strPtr(fmt.Sprintf("Item %d", i+1))}
 	}
 	for round := 0; round < domain.MaxRoadmapItems/domain.MaxRoadmapBatchChanges; round++ {
-		if _, err := s.UpdateRoadmap(ctx, "cap-roadmap", "Haku", batch100); err != nil {
+		if _, err := s.UpdateRoadmap(ctx, "cap-roadmap", "Haku", "Haku", batch100); err != nil {
 			t.Fatalf("batch %d failed: %v", round+1, err)
 		}
 	}
-	_, err = s.UpdateRoadmap(ctx, "cap-roadmap", "Haku", []domain.RoadmapChange{
+	_, err = s.UpdateRoadmap(ctx, "cap-roadmap", "Haku", "Haku", []domain.RoadmapChange{
 		{Op: "add", Title: strPtr("Item 501")},
 	})
 	requireErrCode("exceed max 500 items", err, domain.ErrInvalidArgument)
@@ -2520,10 +2528,250 @@ func TestRoadmapChannelLifecycleAtomicityAndGuards(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create roadmap on migrated db: %v", err)
 	}
-	migItems, err := migrated.UpdateRoadmap(ctx, "mig-roadmap", "Haku", []domain.RoadmapChange{
+	migItems, err := migrated.UpdateRoadmap(ctx, "mig-roadmap", "Haku", "Haku", []domain.RoadmapChange{
 		{Op: "add", Phase: strPtr("M1"), Title: strPtr("Migrated check")},
 	})
 	if err != nil || len(migItems) != 1 || migItems[0].Title != "Migrated check" {
 		t.Fatalf("expected migrated roadmap update to succeed, got %+v err=%v", migItems, err)
+	}
+}
+
+
+func TestRoadmapArchiveUndoReopenAndLegacyMigration(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "d15-roadmap.db")
+	s, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+
+	if _, err := s.CreateRoom(ctx, domain.CreateRoomInput{
+		Slug:        "d15-roadmap",
+		Title:       "D15 Roadmap",
+		Topic:       "Archive, undo, and reopen",
+		ChannelType: domain.ChannelTypeRoadmap,
+	}); err != nil {
+		t.Fatalf("create roadmap room: %v", err)
+	}
+
+	requireErrCode := func(label string, err error, code domain.ErrorCode) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("%s: expected error %s, got nil", label, code)
+		}
+		de, ok := domain.AsError(err)
+		if !ok || de.Code != code {
+			t.Fatalf("%s: expected error code %s, got %v", label, code, err)
+		}
+	}
+	strPtr := func(v string) *string { return &v }
+
+	// 1. Add pending item A and B, move A -> in_progress -> done.
+	items, err := s.UpdateRoadmap(ctx, "d15-roadmap", "Haku", "owner", []domain.RoadmapChange{
+		{Op: "add", Phase: strPtr("Phase 1"), Title: strPtr("Item A"), Details: strPtr("Core workflow")},
+		{Op: "add", Phase: strPtr("Phase 1"), Title: strPtr("Item B")},
+	})
+	if err != nil || len(items) != 2 {
+		t.Fatalf("add items: items=%+v err=%v", items, err)
+	}
+	idA, idB := items[0].ID, items[1].ID
+
+	items, err = s.UpdateRoadmap(ctx, "d15-roadmap", "Haku", "owner", []domain.RoadmapChange{
+		{Op: "update", ID: idA, Status: strPtr(domain.RoadmapInProgress)},
+	})
+	if err != nil || items[0].Status != domain.RoadmapInProgress {
+		t.Fatalf("move A in_progress: items=%+v err=%v", items, err)
+	}
+
+	items, err = s.UpdateRoadmap(ctx, "d15-roadmap", "Haku", "owner", []domain.RoadmapChange{
+		{Op: "update", ID: idA, Status: strPtr(domain.RoadmapDone)},
+	})
+	if err != nil {
+		t.Fatalf("mark A done: %v", err)
+	}
+	doneA := items[0]
+	if doneA.Status != domain.RoadmapDone || doneA.CompletedAt == nil || doneA.ArchivedAt == nil || doneA.ReworkCount != 0 {
+		t.Fatalf("expected immediate archive fields on done A, got %+v", doneA)
+	}
+	if len(doneA.Completions) != 1 || doneA.Completions[0].CompletedBy != "Haku" || doneA.Completions[0].UnknownDate || doneA.Completions[0].CompletedAt == nil {
+		t.Fatalf("expected 1 completion entry on done A, got %+v", doneA.Completions)
+	}
+
+	// 2. Archived items reject ordinary update edits or status reverts.
+	_, err = s.UpdateRoadmap(ctx, "d15-roadmap", "Haku", "owner", []domain.RoadmapChange{
+		{Op: "update", ID: idA, Status: strPtr(domain.RoadmapPending)},
+	})
+	requireErrCode("ordinary status revert on archived item", err, domain.ErrInvalidArgument)
+	_, err = s.UpdateRoadmap(ctx, "d15-roadmap", "Haku", "owner", []domain.RoadmapChange{
+		{Op: "update", ID: idA, Title: strPtr("Mutated archived title")},
+	})
+	requireErrCode("ordinary title edit on archived item", err, domain.ErrInvalidArgument)
+
+	// 3. Undo rejects wrong actorKey and wrong expected_completed_at, succeeds for owner within 5s preserving in_progress.
+	tsA := doneA.CompletedAt.UTC().Format(time.RFC3339Nano)
+	_, err = s.UpdateRoadmap(ctx, "d15-roadmap", "OtherBot", "member:other", []domain.RoadmapChange{
+		{Op: "undo", ID: idA, ExpectedCompletedAt: strPtr(tsA)},
+	})
+	requireErrCode("undo wrong actorKey", err, domain.ErrInvalidArgument)
+
+	_, err = s.UpdateRoadmap(ctx, "d15-roadmap", "Haku", "owner", []domain.RoadmapChange{
+		{Op: "undo", ID: idA, ExpectedCompletedAt: strPtr("2020-01-01T00:00:00Z")},
+	})
+	requireErrCode("undo mismatched completed_at", err, domain.ErrInvalidArgument)
+
+	items, err = s.UpdateRoadmap(ctx, "d15-roadmap", "Haku", "owner", []domain.RoadmapChange{
+		{Op: "undo", ID: idA, ExpectedCompletedAt: strPtr(tsA)},
+	})
+	if err != nil {
+		t.Fatalf("valid undo: %v", err)
+	}
+	undoneA := items[0]
+	if undoneA.Status != domain.RoadmapInProgress || undoneA.CompletedAt != nil || undoneA.ArchivedAt != nil || undoneA.ReworkCount != 0 || len(undoneA.Completions) != 0 {
+		t.Fatalf("expected undo to restore previous_status=in_progress cleanly, got %+v", undoneA)
+	}
+
+	// 4. Undo from pending -> done -> undo restores exact pending status.
+	items, err = s.UpdateRoadmap(ctx, "d15-roadmap", "Planner", "member:p1", []domain.RoadmapChange{
+		{Op: "update", ID: idB, Status: strPtr(domain.RoadmapDone)},
+	})
+	if err != nil || items[1].CompletedAt == nil {
+		t.Fatalf("mark B done: items=%+v err=%v", items, err)
+	}
+	tsB := items[1].CompletedAt.UTC().Format(time.RFC3339Nano)
+	items, err = s.UpdateRoadmap(ctx, "d15-roadmap", "Planner", "member:p1", []domain.RoadmapChange{
+		{Op: "undo", ID: idB, ExpectedCompletedAt: strPtr(tsB)},
+	})
+	if err != nil || items[1].Status != domain.RoadmapPending || items[1].CompletedAt != nil {
+		t.Fatalf("expected B restored to pending, got %+v err=%v", items, err)
+	}
+
+	// 5. Expired >5s undo window fails cleanly, then formal reopen preserves id/position/completions and increments rework_count.
+	items, err = s.UpdateRoadmap(ctx, "d15-roadmap", "Planner", "member:p1", []domain.RoadmapChange{
+		{Op: "update", ID: idA, Status: strPtr(domain.RoadmapDone)},
+	})
+	if err != nil || items[0].CompletedAt == nil {
+		t.Fatalf("re-complete A: items=%+v err=%v", items, err)
+	}
+	oldTS := time.Now().UTC().Add(-6 * time.Second).Format(time.RFC3339Nano)
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open raw sqlite for age shift: %v", err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `UPDATE roadmap_items SET completed_at = ?, archived_at = ? WHERE id = ?`, oldTS, oldTS, idA); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("shift completed_at beyond undo window: %v", err)
+	}
+	_ = rawDB.Close()
+
+	_, err = s.UpdateRoadmap(ctx, "d15-roadmap", "Planner", "member:p1", []domain.RoadmapChange{
+		{Op: "undo", ID: idA, ExpectedCompletedAt: strPtr(oldTS)},
+	})
+	requireErrCode("undo after 5s window", err, domain.ErrInvalidArgument)
+
+	items, err = s.UpdateRoadmap(ctx, "d15-roadmap", "Haku", "owner", []domain.RoadmapChange{
+		{Op: "reopen", ID: idA, Status: strPtr(domain.RoadmapInProgress)},
+	})
+	if err != nil {
+		t.Fatalf("formal reopen A: %v", err)
+	}
+	reopenedA := items[0]
+	if reopenedA.ID != idA || reopenedA.Position != 1 || reopenedA.Status != domain.RoadmapInProgress || reopenedA.CompletedAt != nil || reopenedA.ArchivedAt != nil || reopenedA.ReworkCount != 1 || len(reopenedA.Completions) != 1 {
+		t.Fatalf("unexpected reopened A state: %+v", reopenedA)
+	}
+
+	items, err = s.UpdateRoadmap(ctx, "d15-roadmap", "Haku", "owner", []domain.RoadmapChange{
+		{Op: "update", ID: idA, Status: strPtr(domain.RoadmapDone)},
+	})
+	if err != nil {
+		t.Fatalf("second completion A: %v", err)
+	}
+	if items[0].ReworkCount != 1 || len(items[0].Completions) != 2 {
+		t.Fatalf("expected rework_count=1 and 2 completions after 2nd completion, got %+v", items[0])
+	}
+
+	// 6. Legacy W3-16 database without D15 columns keeps legacy done rows as unknown date and preserves UnknownDate on reopen.
+	legacyW316Path := filepath.Join(t.TempDir(), "legacy-w316.db")
+	seedStore, err := store.Open(ctx, legacyW316Path)
+	if err != nil {
+		t.Fatalf("seed w3-16 store: %v", err)
+	}
+	if _, err := seedStore.CreateRoom(ctx, domain.CreateRoomInput{
+		Slug:        "legacy-roadmap",
+		Title:       "Legacy W3-16 Roadmap",
+		ChannelType: domain.ChannelTypeRoadmap,
+	}); err != nil {
+		t.Fatalf("create legacy roadmap room: %v", err)
+	}
+	_ = seedStore.Close()
+
+	w316DB, err := sql.Open("sqlite", legacyW316Path)
+	if err != nil {
+		t.Fatalf("open legacy w3-16 sqlite: %v", err)
+	}
+	legacyNow := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err = w316DB.ExecContext(ctx, `
+		DROP TABLE roadmap_items;
+		CREATE TABLE roadmap_items (
+			id TEXT PRIMARY KEY,
+			room_slug TEXT NOT NULL REFERENCES rooms(slug) ON DELETE CASCADE,
+			phase TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL,
+			details TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending',
+			position INTEGER NOT NULL DEFAULT 0,
+			updated_by TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL
+		);
+		INSERT INTO roadmap_items(id, room_slug, phase, title, details, status, position, updated_by, updated_at)
+		VALUES
+			('leg_done', 'legacy-roadmap', 'Phase 0', 'Old shipped task', 'Shipped in W3-16', 'done', 1, 'LegacyBot', ?),
+			('leg_open', 'legacy-roadmap', 'Phase 1', 'Active task', '', 'pending', 2, 'LegacyBot', ?);
+	`, legacyNow, legacyNow)
+	_ = w316DB.Close()
+	if err != nil {
+		t.Fatalf("recreate legacy roadmap_items table: %v", err)
+	}
+
+	migStore, err := store.Open(ctx, legacyW316Path)
+	if err != nil {
+		t.Fatalf("reopen migrated w3-16 store: %v", err)
+	}
+	defer func() { _ = migStore.Close() }()
+
+	migList, err := migStore.Roadmap(ctx, "legacy-roadmap")
+	if err != nil || len(migList) != 2 {
+		t.Fatalf("read migrated legacy roadmap: list=%+v err=%v", migList, err)
+	}
+	if migList[0].ID != "leg_done" || migList[0].Status != domain.RoadmapDone || migList[0].CompletedAt != nil || migList[0].ArchivedAt != nil || len(migList[0].Completions) != 0 {
+		t.Fatalf("legacy done item must keep nil dates without fabricating updated_at, got %+v", migList[0])
+	}
+
+	migMD, err := migStore.ExportRoomMarkdown(ctx, "legacy-roadmap")
+	if err != nil {
+		t.Fatalf("export legacy roadmap markdown: %v", err)
+	}
+	if !strings.Contains(migMD, "## Archived") || !strings.Contains(migMD, "- [x] Old shipped task (Phase 0) — completed (unknown date)") {
+		t.Fatalf("expected unknown date in archived export, got:\n%s", migMD)
+	}
+
+	migReopened, err := migStore.UpdateRoadmap(ctx, "legacy-roadmap", "Haku", "owner", []domain.RoadmapChange{
+		{Op: "reopen", ID: "leg_done", Status: strPtr(domain.RoadmapPending)},
+	})
+	if err != nil {
+		t.Fatalf("reopen legacy done item: %v", err)
+	}
+	if migReopened[0].ReworkCount != 1 || len(migReopened[0].Completions) != 1 || !migReopened[0].Completions[0].UnknownDate || migReopened[0].Completions[0].CompletedAt != nil {
+		t.Fatalf("expected UnknownDate history preserved on reopened legacy item, got %+v", migReopened[0])
+	}
+
+	migDone2, err := migStore.UpdateRoadmap(ctx, "legacy-roadmap", "Haku", "owner", []domain.RoadmapChange{
+		{Op: "update", ID: "leg_done", Status: strPtr(domain.RoadmapDone)},
+	})
+	if err != nil {
+		t.Fatalf("complete reopened legacy item: %v", err)
+	}
+	if len(migDone2[0].Completions) != 2 || !migDone2[0].Completions[0].UnknownDate || migDone2[0].Completions[1].CompletedAt == nil {
+		t.Fatalf("expected [UnknownDate, timestamped] completions, got %+v", migDone2[0].Completions)
 	}
 }
