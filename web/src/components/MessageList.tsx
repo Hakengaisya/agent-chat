@@ -792,9 +792,9 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     }
 
     if (expandForOlderFetchRef.current) {
-      expandForOlderFetchRef.current = false;
       const firstSeq = visibleMessages[0]?.seq;
       if (firstSeq !== undefined && firstSeq < activeStartSeq) {
+        expandForOlderFetchRef.current = false;
         setWindowAnchor({ slug: roomSlug, startSeq: firstSeq });
       }
     }

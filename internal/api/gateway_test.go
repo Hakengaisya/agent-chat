@@ -587,6 +587,22 @@ func TestGzipMiddlewareSniffsSmallUnsetContentTypeAndSkipsEmptyClose(t *testing.
 	if spyPanic.wroteHeader {
 		t.Fatalf("expected Close() after panic before write not to emit HTTP status, got status=%d", spyPanic.status)
 	}
+
+	// 3. >= 1 KiB payload without preset Content-Type sets detected MIME header alongside gzip encoding.
+	largeHTML := "<!doctype html><html><body>" + strings.Repeat("<span>x</span>", 120) + "</body></html>"
+	largeHandler := api.GzipMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(largeHTML))
+	}))
+	reqLarge := httptest.NewRequest(http.MethodGet, "/large-html", nil)
+	reqLarge.Header.Set("Accept-Encoding", "gzip")
+	spyLarge := newHeaderSpyWriter()
+	largeHandler.ServeHTTP(spyLarge, reqLarge)
+	if spyLarge.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected Content-Encoding=gzip on large unset-CT HTML, got %q", spyLarge.Header().Get("Content-Encoding"))
+	}
+	if ct := spyLarge.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Fatalf("expected sniffed text/html Content-Type on compressed response, got %q", ct)
+	}
 }
 
 func TestAllowedOriginsSymmetricDefaultPortsHTTPAndWS(t *testing.T) {
