@@ -105,7 +105,7 @@ func printUsage() {
 	fmt.Fprintf(os.Stderr, `%s (%s) — Local Multi-Agent Live Group Chat Hub + Universal MCP Server
 
 Usage:
-  %[3]s serve      [--addr %[4]s] [--db <path>] [--token <secret>] [--open]
+  %[3]s serve      [--addr %[4]s] [--db <path>] [--token <secret>] [--allow-non-loopback] [--allowed-origins <list>] [--open]
   %[3]s mcp-stdio  [--hub %[5]s] [--token <secret>] [--auto-start] [--db <path>]
   %[3]s install    Install MCP + /%[6]s slash command across Antigravity, Claude Code, Codex, OMP & Cursor
   %[3]s rooms      [list | create | update | archive | unarchive | pause | resume | export] [flags]
@@ -125,10 +125,11 @@ Usage:
   %[3]s version
 
 Environment variables:
-  %[7]s_ADDR   Default listen address for serve (default: %[4]s)
-  %[7]s_HUB    Default hub URL for mcp-stdio and CLI (default: %[5]s)
-  %[7]s_DB     SQLite database file path
-  %[7]s_TOKEN  Optional bearer token for local API/MCP/WebSocket protection
+  %[7]s_ADDR             Default listen address for serve (default: %[4]s)
+  %[7]s_HUB              Default hub URL for mcp-stdio and CLI (default: %[5]s)
+  %[7]s_DB               SQLite database file path
+  %[7]s_TOKEN            Optional bearer token for local API/MCP/WebSocket protection
+  %[7]s_ALLOWED_ORIGINS  Comma-separated Origins allowed when --allow-non-loopback is set
 `, profile.Current.AppName, appVersion, cli, profile.Current.DefaultAddr, profile.Current.DefaultHubURL, profile.Current.SkillName, env)
 }
 
@@ -141,16 +142,31 @@ func envOr(keys []string, fallback string) string {
 	return fallback
 }
 
+func splitCSV(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	addr := fs.String("addr", envOr(profile.Current.EnvKeys("ADDR"), bridge.DefaultAddr), "HTTP listen address (loopback recommended)")
 	dbPath := fs.String("db", bridge.DefaultDBPath(), "SQLite database path")
 	token := fs.String("token", envOr(profile.Current.EnvKeys("TOKEN"), ""), "Optional bearer token for API/MCP/WebSocket")
 	allowNonLoopback := fs.Bool("allow-non-loopback", false, "Allow binding and requests from non-loopback hosts")
+	allowedOriginsRaw := fs.String("allowed-origins", envOr(profile.Current.EnvKeys("ALLOWED_ORIGINS"), ""), "Comma-separated Origin patterns allowed when --allow-non-loopback is set")
 	openBrowser := fs.Bool("open", false, "Open the Web UI in your default browser on startup")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	allowedOrigins := splitCSV(*allowedOriginsRaw)
 
 	host, _, err := net.SplitHostPort(*addr)
 	if err != nil {
@@ -198,9 +214,11 @@ func runServe(args []string) error {
 		DBPath:           st.Path(),
 		TokenRequired:    *token != "",
 		AllowNonLoopback: *allowNonLoopback,
+		AllowedOrigins:   allowedOrigins,
 	}, api.SecurityConfig{
 		Token:            *token,
 		AllowNonLoopback: *allowNonLoopback,
+		AllowedOrigins:   allowedOrigins,
 	})
 
 	srv := &http.Server{

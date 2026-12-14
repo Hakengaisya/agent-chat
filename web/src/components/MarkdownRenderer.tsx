@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { type ComponentProps, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -7,6 +7,16 @@ import rehypeHighlight from "rehype-highlight";
 import type { Components } from "react-markdown";
 import type { ThemeMode } from "../types/domain";
 import { mentionsIn, type MentionIndex } from "../mentions";
+
+const REMARK_PLUGINS: ComponentProps<typeof ReactMarkdown>["remarkPlugins"] = [
+  remarkGfm,
+  remarkTrimCjkAutolinks,
+  remarkMath,
+];
+const REHYPE_PLUGINS: ComponentProps<typeof ReactMarkdown>["rehypePlugins"] = [
+  rehypeKatex,
+  [rehypeHighlight, { detect: false, ignoreMissing: true }],
+];
 
 interface MermaidBlockProps {
   chart: string;
@@ -499,8 +509,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
     return (
       <div className="md-content">
         <ReactMarkdown
-          remarkPlugins={[remarkGfm, remarkTrimCjkAutolinks, remarkMath]}
-          rehypePlugins={[rehypeKatex, [rehypeHighlight, { detect: false, ignoreMissing: true }]]}
+          remarkPlugins={REMARK_PLUGINS}
+          rehypePlugins={REHYPE_PLUGINS}
           components={components}
         >
           {content}

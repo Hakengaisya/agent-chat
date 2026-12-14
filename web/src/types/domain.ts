@@ -322,8 +322,17 @@ export interface WakeFailedEvent {
   error: string;
 }
 
-export type WSEvent =
-  | { type: "snapshot"; ts: string; payload: { rooms: Room[] } }
+export type WSEvent = { seq?: number } & (
+  | {
+      type: "snapshot";
+      ts: string;
+      payload: { rooms: Room[]; boot_id?: string; event_seq?: number; resync?: boolean };
+    }
+  | {
+      type: "resumed";
+      ts: string;
+      payload: { boot_id: string; event_seq: number; replayed?: number };
+    }
   | { type: "room.created"; room_slug: string; ts: string; payload: Room }
   | { type: "room.updated"; room_slug: string; ts: string; payload: Room }
   | { type: "room.deleted"; room_slug: string; ts: string; payload: { slug: string } }
@@ -337,7 +346,8 @@ export type WSEvent =
   | { type: "message.updated"; room_slug: string; ts: string; payload: Message }
   | { type: "question.created"; room_slug: string; ts: string; payload: Question }
   | { type: "question.updated"; room_slug: string; ts: string; payload: Question }
-  | { type: "roadmap.updated"; room_slug: string; ts: string; payload: RoadmapItem[] };
+  | { type: "roadmap.updated"; room_slug: string; ts: string; payload: RoadmapItem[] }
+);
 
 export type ConnectionState = "connecting" | "connected" | "reconnecting" | "unauthorized";
 
@@ -455,53 +465,107 @@ export function parseWSEvent(raw: unknown): WSEvent | null {
   }
   const payload = raw.payload;
   const roomSlug = typeof raw.room_slug === "string" ? raw.room_slug : "";
+  const seq = typeof raw.seq === "number" && Number.isFinite(raw.seq) ? raw.seq : undefined;
+  let parsed: WSEvent | null = null;
+
   switch (raw.type) {
     case "snapshot":
       if (isRecord(payload) && Array.isArray(payload.rooms) && payload.rooms.every(isRoom)) {
-        return { type: "snapshot", ts: raw.ts, payload: { rooms: payload.rooms } };
+        const snapPayload: { rooms: Room[]; boot_id?: string; event_seq?: number; resync?: boolean } = {
+          rooms: payload.rooms,
+        };
+        if (typeof payload.boot_id === "string") snapPayload.boot_id = payload.boot_id;
+        if (typeof payload.event_seq === "number" && Number.isFinite(payload.event_seq)) {
+          snapPayload.event_seq = payload.event_seq;
+        }
+        if (typeof payload.resync === "boolean") snapPayload.resync = payload.resync;
+        parsed = { type: "snapshot", ts: raw.ts, payload: snapPayload };
       }
-      return null;
+      break;
+    case "resumed":
+      if (
+        isRecord(payload) &&
+        typeof payload.boot_id === "string" &&
+        typeof payload.event_seq === "number" &&
+        Number.isFinite(payload.event_seq)
+      ) {
+        const resPayload: { boot_id: string; event_seq: number; replayed?: number } = {
+          boot_id: payload.boot_id,
+          event_seq: payload.event_seq,
+        };
+        if (typeof payload.replayed === "number" && Number.isFinite(payload.replayed)) {
+          resPayload.replayed = payload.replayed;
+        }
+        parsed = { type: "resumed", ts: raw.ts, payload: resPayload };
+      }
+      break;
     case "room.created":
-      return isRoom(payload) ? { type: "room.created", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      parsed = isRoom(payload) ? { type: "room.created", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      break;
     case "room.updated":
-      return isRoom(payload) ? { type: "room.updated", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      parsed = isRoom(payload) ? { type: "room.updated", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      break;
     case "room.deleted":
-      return isRecord(payload) && typeof payload.slug === "string"
-        ? { type: "room.deleted", room_slug: roomSlug, ts: raw.ts, payload: { slug: payload.slug } }
-        : null;
+      parsed =
+        isRecord(payload) && typeof payload.slug === "string"
+          ? { type: "room.deleted", room_slug: roomSlug, ts: raw.ts, payload: { slug: payload.slug } }
+          : null;
+      break;
     case "member.joined":
-      return isMember(payload) ? { type: "member.joined", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      parsed = isMember(payload) ? { type: "member.joined", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      break;
     case "member.updated":
-      return isMember(payload) ? { type: "member.updated", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      parsed = isMember(payload) ? { type: "member.updated", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      break;
     case "member.removed":
-      return isMember(payload) ? { type: "member.removed", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      parsed = isMember(payload) ? { type: "member.removed", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      break;
     case "member.typing":
-      return isTypingEvent(payload) ? { type: "member.typing", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      parsed = isTypingEvent(payload) ? { type: "member.typing", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      break;
     case "member.wake_confirmed":
-      return isRecord(payload) && typeof payload.member_id === "string" &&
-        typeof payload.display_name === "string" && typeof payload.seq === "number"
-        ? { type: "member.wake_confirmed", room_slug: roomSlug, ts: raw.ts,
-            payload: { member_id: payload.member_id, display_name: payload.display_name, seq: payload.seq } }
-        : null;
+      parsed =
+        isRecord(payload) &&
+        typeof payload.member_id === "string" &&
+        typeof payload.display_name === "string" &&
+        typeof payload.seq === "number"
+          ? {
+              type: "member.wake_confirmed",
+              room_slug: roomSlug,
+              ts: raw.ts,
+              payload: { member_id: payload.member_id, display_name: payload.display_name, seq: payload.seq },
+            }
+          : null;
+      break;
     case "member.wake_failed":
-      return isWakeFailedEvent(payload)
+      parsed = isWakeFailedEvent(payload)
         ? { type: "member.wake_failed", room_slug: roomSlug, ts: raw.ts, payload }
         : null;
+      break;
     case "message.created":
-      return isMessage(payload) ? { type: "message.created", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      parsed = isMessage(payload) ? { type: "message.created", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      break;
     case "message.updated":
-      return isMessage(payload) ? { type: "message.updated", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      parsed = isMessage(payload) ? { type: "message.updated", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      break;
     case "question.created":
-      return isQuestion(payload) ? { type: "question.created", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      parsed = isQuestion(payload) ? { type: "question.created", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      break;
     case "question.updated":
-      return isQuestion(payload) ? { type: "question.updated", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      parsed = isQuestion(payload) ? { type: "question.updated", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      break;
     case "roadmap.updated":
-      return Array.isArray(payload) && payload.every(isRoadmapItem)
-        ? { type: "roadmap.updated", room_slug: roomSlug, ts: raw.ts, payload }
-        : null;
+      parsed =
+        Array.isArray(payload) && payload.every(isRoadmapItem)
+          ? { type: "roadmap.updated", room_slug: roomSlug, ts: raw.ts, payload }
+          : null;
+      break;
     default:
       return null;
   }
+
+  if (!parsed) return null;
+  return seq !== undefined ? { ...parsed, seq } : parsed;
 }
 
 function isRoadmapCompletion(value: unknown): value is RoadmapCompletion {

@@ -154,7 +154,6 @@ export const App: React.FC = () => {
   const [ackMentionSeq, setAckMentionSeq] = useState<number>(0);
   const [mentionReplayNonce, setMentionReplayNonce] = useState<number>(0);
   const [typingMap, setTypingMap] = useState<Record<string, TypingEvent>>({});
-  const [typingTick, setTypingTick] = useState<number>(() => Date.now());
   const [meta, setMeta] = useState<ServerMeta | null>(null);
   const [connectionState, setConnectionState] = useState<ConnectionState>("connecting");
   const [needsToken, setNeedsToken] = useState(false);
@@ -190,6 +189,8 @@ export const App: React.FC = () => {
   const markReadTimerRef = useRef<number | null>(null);
   const pendingReadRef = useRef<{ slug: string; seq: number }>({ slug: "", seq: 0 });
   const lastSyncedReadRef = useRef<Record<string, number>>({});
+  const lastBootIdRef = useRef<string | null>(null);
+  const initialSnapshotSeenRef = useRef(false);
 
   const notify = useCallback((msg: string, durationMs = 2400) => {
     setToast(msg);
@@ -379,13 +380,30 @@ export const App: React.FC = () => {
 
     const handleEvent = (ev: WSEvent) => {
       switch (ev.type) {
-        case "snapshot":
+        case "resumed":
+          lastBootIdRef.current = ev.payload.boot_id;
+          break;
+        case "snapshot": {
+          const nextBootId = ev.payload.boot_id ?? null;
+          const bootChanged =
+            nextBootId !== null &&
+            lastBootIdRef.current !== null &&
+            lastBootIdRef.current !== nextBootId;
+          const shouldReload =
+            !initialSnapshotSeenRef.current || ev.payload.resync === true || bootChanged;
+          initialSnapshotSeenRef.current = true;
+          if (nextBootId !== null) {
+            lastBootIdRef.current = nextBootId;
+          }
           setRooms(ev.payload.rooms);
-          setRoadmapReloadNonce((n) => n + 1);
-          if (activeSlugRef.current) {
-            void loadRoomData(activeSlugRef.current);
+          if (shouldReload) {
+            setRoadmapReloadNonce((n) => n + 1);
+            if (activeSlugRef.current) {
+              void loadRoomData(activeSlugRef.current);
+            }
           }
           break;
+        }
         case "room.created":
         case "room.updated":
           setRooms((prev) => upsertRoom(prev, ev.payload));
@@ -442,9 +460,6 @@ export const App: React.FC = () => {
               delete next[te.member_id];
               return next;
             });
-            if (te.typing) {
-              setTypingTick(Date.now());
-            }
           }
           break;
         case "member.wake_confirmed":
@@ -529,16 +544,24 @@ export const App: React.FC = () => {
   }, [activeSlug]);
 
   useEffect(() => {
-    if (Object.keys(typingMap).length === 0) return;
-    const timer = window.setInterval(() => {
-      const now = Date.now();
-      setTypingTick(now);
+    const now = Date.now();
+    let earliestExp = Infinity;
+    for (const ev of Object.values(typingMap)) {
+      const exp = ev.expires_at ? Date.parse(ev.expires_at) : now + 6000;
+      if (!Number.isNaN(exp) && exp < earliestExp) {
+        earliestExp = exp;
+      }
+    }
+    if (!Number.isFinite(earliestExp)) return;
+    const delayMs = Math.max(0, earliestExp - now) + 50;
+    const timer = window.setTimeout(() => {
+      const pruneNow = Date.now();
       setTypingMap((prev) => {
         let changed = false;
         const next: Record<string, TypingEvent> = {};
         for (const [id, ev] of Object.entries(prev)) {
-          const exp = ev.expires_at ? Date.parse(ev.expires_at) : now + 6000;
-          if (!Number.isNaN(exp) && exp <= now) {
+          const exp = ev.expires_at ? Date.parse(ev.expires_at) : pruneNow + 6000;
+          if (!Number.isNaN(exp) && exp <= pruneNow) {
             changed = true;
             continue;
           }
@@ -546,8 +569,8 @@ export const App: React.FC = () => {
         }
         return changed ? next : prev;
       });
-    }, 1000);
-    return () => window.clearInterval(timer);
+    }, delayMs);
+    return () => window.clearTimeout(timer);
   }, [typingMap]);
 
   const handleTypingChange = useCallback((typing: boolean) => {
@@ -575,11 +598,12 @@ export const App: React.FC = () => {
       typingList.push(trimmed);
     };
 
+    const now = Date.now();
     for (const ev of Object.values(typingMap)) {
       if (!ev.typing) continue;
       if (ev.expires_at) {
         const exp = Date.parse(ev.expires_at);
-        if (!Number.isNaN(exp) && exp <= typingTick) continue;
+        if (!Number.isNaN(exp) && exp <= now) continue;
       }
       const liveMember = memberById.get(ev.member_id);
       addTyping(liveMember?.display_name || ev.display_name);
@@ -598,7 +622,30 @@ export const App: React.FC = () => {
     }
 
     return { typingNames: typingList, workingNames: workingList };
-  }, [members, typingMap, typingTick]);
+  }, [members, typingMap]);
+
+  const messageListMemberSig = useMemo(
+    () =>
+      [...members]
+        .sort((a, b) => a.member_id.localeCompare(b.member_id))
+        .map(
+          (m) =>
+            `${m.member_id}\u0000${m.display_name}\u0000${m.agent_id}\u0000${m.client_type}\u0000${m.role}\u0000${m.removed ? 1 : 0}\u0000${m.is_human ? 1 : 0}`,
+        )
+        .join("\u0001"),
+    [members],
+  );
+  const messageListMembersCacheRef = useRef<{ sig: string; list: Member[] }>({
+    sig: "",
+    list: [],
+  });
+  const messageListMembers = useMemo(() => {
+    if (messageListMembersCacheRef.current.sig === messageListMemberSig) {
+      return messageListMembersCacheRef.current.list;
+    }
+    messageListMembersCacheRef.current = { sig: messageListMemberSig, list: members };
+    return members;
+  }, [messageListMemberSig, members]);
 
   // Debounced server-backed search (supports commit SHA prefix & older history).
   useEffect(() => {
@@ -1189,9 +1236,13 @@ export const App: React.FC = () => {
   );
 
   const openConnect = useCallback(() => setShowConnect(true), []);
+  const closeConnect = useCallback(() => setShowConnect(false), []);
   const openCreateRoom = useCallback(() => setShowCreateRoom(true), []);
+  const closeCreateRoom = useCallback(() => setShowCreateRoom(false), []);
   const openDivergence = useCallback(() => setShowDivergence(true), []);
+  const closeDivergence = useCallback(() => setShowDivergence(false), []);
   const openChannelSettings = useCallback(() => setShowChannelSettings(true), []);
+  const closeChannelSettings = useCallback(() => setShowChannelSettings(false), []);
   const openMobileMembers = useCallback(() => setMobileMembersOpen(true), []);
   const closeMobileMembers = useCallback(() => setMobileMembersOpen(false), []);
   const toggleTheme = useCallback(() => setTheme((prev) => (prev === "dark" ? "light" : "dark")), []);
@@ -1301,7 +1352,7 @@ export const App: React.FC = () => {
             <MessageList
               room={activeRoom}
               messages={displayedMessages}
-              members={members}
+              members={messageListMembers}
               openQuestions={openQuestions}
               onlyDecisions={onlyDecisions}
               searchQuery={searchQuery}
@@ -1372,14 +1423,14 @@ export const App: React.FC = () => {
           meta={meta}
           onRegenerateJoinCode={handleRegenerateJoinCode}
           onInviteAgent={handleInviteAgent}
-          onClose={() => setShowConnect(false)}
+          onClose={closeConnect}
           onNotify={notify}
         />
       )}
 
       {showCreateRoom && (
         <CreateRoomModal
-          onClose={() => setShowCreateRoom(false)}
+          onClose={closeCreateRoom}
           onCreate={handleCreateRoom}
         />
       )}
@@ -1389,7 +1440,7 @@ export const App: React.FC = () => {
           roomSlug={activeRoom.slug}
           messages={messages}
           members={members}
-          onClose={() => setShowDivergence(false)}
+          onClose={closeDivergence}
           onDispatch={async (prompt) => {
             await handleSend(prompt, "chat");
             notify("Dispatched divergence summary prompt");
@@ -1401,7 +1452,7 @@ export const App: React.FC = () => {
         <ChannelsSettingsModal
           rooms={rooms}
           activeSlug={activeRoom.slug}
-          onClose={() => setShowChannelSettings(false)}
+          onClose={closeChannelSettings}
           onSelectRoom={handleSelectRoom}
           onUpdateRoom={handleUpdateAnyRoom}
           onNotify={notify}

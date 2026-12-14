@@ -747,6 +747,7 @@ type TypingEvent struct {
 
 // WSEvent is the unified real-time event pushed over WebSocket to Web UI clients.
 type WSEvent struct {
+	Seq      uint64    `json:"seq,omitempty"`
 	Type     string    `json:"type"`
 	RoomSlug string    `json:"room_slug,omitempty"`
 	TS       time.Time `json:"ts"`

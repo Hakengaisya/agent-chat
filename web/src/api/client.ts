@@ -498,6 +498,8 @@ export class RoomSocket {
   private closed = false;
   private reconnectAttempt = 0;
   private timer: number | null = null;
+  private lastBootId: string | null = null;
+  private lastEventSeq = 0;
   private readonly opts: RoomSocketOptions;
 
   constructor(opts: RoomSocketOptions) {
@@ -519,6 +521,8 @@ export class RoomSocket {
       this.ws = null;
     }
     this.reconnectAttempt = 0;
+    this.lastBootId = null;
+    this.lastEventSeq = 0;
     if (!this.closed) {
       this.open();
     }
@@ -539,9 +543,17 @@ export class RoomSocket {
   private open(): void {
     this.opts.onStateChange(this.reconnectAttempt === 0 ? "connecting" : "reconnecting");
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const params = new URLSearchParams();
     const token = getStoredToken();
-    const qs = token ? `?token=${encodeURIComponent(token)}` : "";
-    const url = `${proto}//${window.location.host}/ws${qs}`;
+    if (token) {
+      params.set("token", token);
+    }
+    if (this.lastBootId) {
+      params.set("boot_id", this.lastBootId);
+      params.set("after_event_seq", String(this.lastEventSeq));
+    }
+    const qs = params.toString();
+    const url = `${proto}//${window.location.host}/ws${qs ? `?${qs}` : ""}`;
 
     const socket = new WebSocket(url);
     this.ws = socket;
@@ -557,6 +569,22 @@ export class RoomSocket {
         const raw: unknown = JSON.parse(ev.data);
         const parsed = parseWSEvent(raw);
         if (parsed) {
+          if (typeof parsed.seq === "number" && parsed.seq > this.lastEventSeq) {
+            this.lastEventSeq = parsed.seq;
+          }
+          if (parsed.type === "snapshot") {
+            if (parsed.payload.boot_id) {
+              this.lastBootId = parsed.payload.boot_id;
+            }
+            if (typeof parsed.payload.event_seq === "number") {
+              this.lastEventSeq = parsed.payload.event_seq;
+            }
+          } else if (parsed.type === "resumed") {
+            this.lastBootId = parsed.payload.boot_id;
+            if (parsed.payload.event_seq > this.lastEventSeq) {
+              this.lastEventSeq = parsed.payload.event_seq;
+            }
+          }
           this.opts.onEvent(parsed);
         }
       } catch {

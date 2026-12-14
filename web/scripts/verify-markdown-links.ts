@@ -312,6 +312,53 @@ try {
   assert.ok(parsedQuestion && parsedQuestion.type === "question.created" && parsedQuestion.payload.id === "qst_test123");
   console.log("PASS: parseWSEvent preserves question.created events");
 
+  const parsedSnapshot = domainMod.parseWSEvent({
+    type: "snapshot",
+    ts: "2026-12-03T00:00:00Z",
+    payload: {
+      rooms: [],
+      boot_id: "boot_abc123",
+      event_seq: 17,
+      resync: true,
+    },
+  });
+  assert.ok(
+    parsedSnapshot &&
+      parsedSnapshot.type === "snapshot" &&
+      parsedSnapshot.payload.boot_id === "boot_abc123" &&
+      parsedSnapshot.payload.event_seq === 17 &&
+      parsedSnapshot.payload.resync === true,
+  );
+  console.log("PASS: parseWSEvent preserves snapshot boot_id, event_seq, and resync metadata");
+
+  const parsedResumed = domainMod.parseWSEvent({
+    seq: 18,
+    type: "resumed",
+    ts: "2026-12-03T00:00:01Z",
+    payload: {
+      boot_id: "boot_abc123",
+      event_seq: 18,
+      replayed: 3,
+    },
+  });
+  assert.ok(
+    parsedResumed &&
+      parsedResumed.type === "resumed" &&
+      parsedResumed.seq === 18 &&
+      parsedResumed.payload.boot_id === "boot_abc123" &&
+      parsedResumed.payload.event_seq === 18 &&
+      parsedResumed.payload.replayed === 3,
+  );
+  assert.strictEqual(
+    domainMod.parseWSEvent({
+      type: "resumed",
+      ts: "2026-12-03T00:00:01Z",
+      payload: { boot_id: "boot_abc123" },
+    }),
+    null,
+  );
+  console.log("PASS: parseWSEvent parses resumed events and rejects malformed resumed frames");
+
   const humanIds = new Set(["human_general"]);
   const humanNames = ["haku"];
   assert.strictEqual(
@@ -339,7 +386,7 @@ try {
     false,
   );
   console.log("PASS: isMessageMentioningHuman matches human_id, @all, and renamed nickname prefixes");
-  console.log(`All ${cases.length + 4} Web UI verification cases passed.`);
+  console.log(`All ${cases.length + 6} Web UI verification cases passed.`);
 } finally {
   await server.close();
 }

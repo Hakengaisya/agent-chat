@@ -22,6 +22,7 @@ type ServerMeta struct {
 	DBPath           string
 	TokenRequired    bool
 	AllowNonLoopback bool
+	AllowedOrigins   []string
 }
 
 type Handlers struct {

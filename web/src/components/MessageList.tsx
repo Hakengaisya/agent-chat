@@ -631,6 +631,9 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(({
   );
 });
 
+const INITIAL_RENDER_WINDOW = 80;
+const RENDER_WINDOW_STEP = 80;
+
 export const MessageList: React.FC<MessageListProps> = React.memo(({
   room,
   messages,
@@ -662,7 +665,9 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pinnedRef = useRef(true);
   const prependAnchorRef = useRef<{ prevHeight: number; prevTop: number } | null>(null);
+  const pendingJumpSeqRef = useRef<number | null>(null);
   const [pinnedBottom, setPinnedBottom] = useState(true);
+  const [renderWindow, setRenderWindow] = useState(INITIAL_RENDER_WINDOW);
   const [flashSeq, setFlashSeq] = useState<number | null>(null);
   const [lightboxAtt, setLightboxAtt] = useState<Attachment | null>(null);
   const lightboxBackdropDismiss = useBackdropDismiss(() => setLightboxAtt(null));
@@ -683,6 +688,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     () =>
       members
         .filter((m) => !m.removed)
+        .sort((a, b) => a.member_id.localeCompare(b.member_id))
         .map((m) => `${m.member_id}\u0000${m.display_name}\u0000${m.agent_id}`)
         .join("\u0001"),
     [members],
@@ -699,17 +705,25 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     return mentionIndex(entries);
   }, [activeMentionSignature]);
 
+  const memberMetaSignature = useMemo(
+    () =>
+      [...members]
+        .sort((a, b) => a.member_id.localeCompare(b.member_id))
+        .map((m) => `${m.member_id}\u0000${m.display_name}\u0000${m.client_type}\u0000${m.role}`)
+        .join("\u0001"),
+    [members],
+  );
+
   const memberMetaById = useMemo(() => {
     const map = new Map<string, { displayName: string; clientType: string; role: string }>();
-    for (const m of members) {
-      map.set(m.member_id, {
-        displayName: m.display_name,
-        clientType: m.client_type,
-        role: m.role,
-      });
+    if (memberMetaSignature) {
+      for (const row of memberMetaSignature.split("\u0001")) {
+        const [member_id = "", displayName = "", clientType = "", role = ""] = row.split("\u0000");
+        map.set(member_id, { displayName, clientType, role });
+      }
     }
     return map;
-  }, [members]);
+  }, [memberMetaSignature]);
 
   const messageBySeq = useMemo(() => {
     const map = new Map<number, Message>();
@@ -747,6 +761,17 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     return base.filter((m) => m.is_decision);
   }, [messages, onlyDecisions]);
 
+  const { renderedMessages, hiddenEarlierCount } = useMemo(() => {
+    if (isFiltered || visibleMessages.length <= renderWindow) {
+      return { renderedMessages: visibleMessages, hiddenEarlierCount: 0 };
+    }
+    const start = visibleMessages.length - renderWindow;
+    return {
+      renderedMessages: visibleMessages.slice(start),
+      hiddenEarlierCount: start,
+    };
+  }, [visibleMessages, isFiltered, renderWindow]);
+
   const openQuestions = useMemo(() => {
     const byId = new Map<string, Question>();
     for (const q of openQuestionsProp) {
@@ -768,6 +793,8 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
 
   useEffect(() => {
     setOpenQListExpanded(false);
+    setRenderWindow(INITIAL_RENDER_WINDOW);
+    pendingJumpSeqRef.current = null;
   }, [roomSlug]);
 
   useEffect(() => {
@@ -798,7 +825,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     return () => window.cancelAnimationFrame(id);
   }, [roomSlug]);
 
-  // Preserve scroll position cleanly when prepending older history pages.
+  // Preserve scroll position cleanly when prepending older history pages or expanding local window.
   useLayoutEffect(() => {
     const anchor = prependAnchorRef.current;
     const el = scrollRef.current;
@@ -807,7 +834,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
       el.scrollTop = anchor.prevTop + Math.max(0, delta);
       prependAnchorRef.current = null;
     }
-  }, [visibleMessages.length]);
+  }, [renderedMessages.length]);
 
   // Keep pinned to bottom as new messages arrive when near bottom (unless actively filtering or prepending).
   useEffect(() => {
@@ -819,7 +846,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
       }
     });
     return () => window.cancelAnimationFrame(id);
-  }, [visibleMessages.length, isFiltered]);
+  }, [renderedMessages.length, isFiltered]);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -830,31 +857,64 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
       pinnedRef.current = nextPinned;
       setPinnedBottom(nextPinned);
     }
+    if (hiddenEarlierCount > 0 && !isFiltered && el.scrollTop < 120) {
+      if (!prependAnchorRef.current) {
+        prependAnchorRef.current = { prevHeight: el.scrollHeight, prevTop: el.scrollTop };
+      }
+      setRenderWindow((w) => Math.min(visibleMessages.length, w + RENDER_WINDOW_STEP));
+    }
+  }, [hiddenEarlierCount, isFiltered, visibleMessages.length]);
+
+  const scrollAndFlash = useCallback((seq: number) => {
+    const target = document.getElementById(`msg-seq-${seq}`);
+    if (!target) return false;
+    pinnedRef.current = false;
+    setPinnedBottom(false);
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    setFlashSeq(seq);
+    window.setTimeout(() => setFlashSeq((prev) => (prev === seq ? null : prev)), 1800);
+    return true;
   }, []);
+
+  useEffect(() => {
+    const targetSeq = pendingJumpSeqRef.current;
+    if (targetSeq === null) return;
+    if (scrollAndFlash(targetSeq)) {
+      pendingJumpSeqRef.current = null;
+      return;
+    }
+    const idx = visibleMessages.findIndex((m) => m.seq === targetSeq);
+    if (idx >= 0 && !isFiltered) {
+      const neededWindow = visibleMessages.length - idx + 10;
+      if (neededWindow > renderWindow) {
+        setRenderWindow(neededWindow);
+      }
+    }
+  }, [visibleMessages, renderedMessages.length, isFiltered, renderWindow, scrollAndFlash]);
 
   const jumpToSeq = useCallback(
     (seq: number) => {
-      const scrollAndFlash = () => {
-        const target = document.getElementById(`msg-seq-${seq}`);
-        if (!target) return false;
-        pinnedRef.current = false;
-        setPinnedBottom(false);
-        target.scrollIntoView({ behavior: "smooth", block: "center" });
-        setFlashSeq(seq);
-        window.setTimeout(() => setFlashSeq((prev) => (prev === seq ? null : prev)), 1800);
-        return true;
-      };
-      if (scrollAndFlash()) return;
+      if (scrollAndFlash(seq)) {
+        pendingJumpSeqRef.current = null;
+        return;
+      }
+      const idx = visibleMessages.findIndex((m) => m.seq === seq);
+      if (idx >= 0) {
+        pendingJumpSeqRef.current = seq;
+        if (!isFiltered) {
+          const neededWindow = visibleMessages.length - idx + 10;
+          setRenderWindow((w) => Math.max(w, neededWindow));
+        }
+        return;
+      }
+      pendingJumpSeqRef.current = seq;
       void onEnsureSeqLoaded(seq).then((loaded) => {
-        if (!loaded) return;
-        window.requestAnimationFrame(() => {
-          window.requestAnimationFrame(() => {
-            scrollAndFlash();
-          });
-        });
+        if (!loaded && pendingJumpSeqRef.current === seq) {
+          pendingJumpSeqRef.current = null;
+        }
       });
     },
-    [onEnsureSeqLoaded],
+    [visibleMessages, isFiltered, scrollAndFlash, onEnsureSeqLoaded],
   );
 
   const handleLoadOlderClick = useCallback(() => {
@@ -864,17 +924,23 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
       pinnedRef.current = false;
       setPinnedBottom(false);
     }
+    if (hiddenEarlierCount > 0) {
+      setRenderWindow((w) => Math.min(visibleMessages.length, w + RENDER_WINDOW_STEP));
+      return;
+    }
     void onLoadOlderMessages().then(
       (added) => {
         if (added === 0) {
           prependAnchorRef.current = null;
+        } else {
+          setRenderWindow((w) => Math.max(w, visibleMessages.length) + added);
         }
       },
       () => {
         prependAnchorRef.current = null;
       },
     );
-  }, [onLoadOlderMessages]);
+  }, [hiddenEarlierCount, onLoadOlderMessages, visibleMessages.length]);
 
   const startMentionPlayback = useCallback(
     (source: Message[]) => {
@@ -1054,19 +1120,21 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
       )}
 
       <div className="stream-scroll" ref={scrollRef} onScroll={handleScroll}>
-        {hasOlderMessages && !isFiltered && visibleMessages.length > 0 && (
+        {(hiddenEarlierCount > 0 || hasOlderMessages) && !isFiltered && visibleMessages.length > 0 && (
           <div className="load-older-bar">
             <button
               type="button"
               className="btn load-older-btn"
-              disabled={loadingOlder}
+              disabled={loadingOlder && hiddenEarlierCount === 0}
               onClick={handleLoadOlderClick}
             >
               <ChevronUp size={13} />
               <span>
-                {loadingOlder
-                  ? "正在加载更早历史..."
-                  : `加载更早消息（#${visibleMessages[0]?.seq ?? 1} 之前）`}
+                {hiddenEarlierCount > 0
+                  ? `展开更早消息（#${renderedMessages[0]?.seq ?? 1} 之前，本地还有 ${hiddenEarlierCount} 条）`
+                  : loadingOlder
+                    ? "正在加载更早历史..."
+                    : `加载更早消息（#${renderedMessages[0]?.seq ?? 1} 之前）`}
               </span>
             </button>
           </div>
@@ -1112,7 +1180,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
             )}
           </div>
         ) : (
-          visibleMessages.map((m) => {
+          renderedMessages.map((m) => {
             const meta = memberMetaById.get(m.member_id);
             const displayName = meta?.displayName ?? m.author_name;
             const replyTarget = m.reply_to_seq !== undefined ? messageBySeq.get(m.reply_to_seq) : undefined;

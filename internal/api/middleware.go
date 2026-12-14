@@ -42,6 +42,7 @@ func (f AccessPolicyFunc) Authorize(r *http.Request, token string) AccessResult 
 type SecurityConfig struct {
 	Token            string
 	AllowNonLoopback bool
+	AllowedOrigins   []string
 	AccessPolicy     AccessPolicy
 }
 
@@ -66,6 +67,117 @@ func isLoopbackOrigin(origin string) bool {
 		return false
 	}
 	return isLoopbackHost(u.Hostname())
+}
+
+// IsOriginAllowed checks whether an HTTP/WebSocket Origin matches at least one configured
+// allowed origin pattern (full scheme://host[:port], bare host[:port], wildcard *., or *).
+func IsOriginAllowed(origin string, allowed []string) bool {
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return false
+	}
+	for _, raw := range allowed {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if p == "*" {
+			return true
+		}
+		if strings.Contains(p, "://") {
+			pScheme, pRest, _ := strings.Cut(p, "://")
+			if !strings.EqualFold(u.Scheme, strings.TrimSpace(pScheme)) {
+				continue
+			}
+			hostPort := strings.SplitN(pRest, "/", 2)[0]
+			if matchOriginHostPort(u, hostPort) {
+				return true
+			}
+			continue
+		}
+		hostPort := strings.SplitN(p, "/", 2)[0]
+		if matchOriginHostPort(u, hostPort) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchOriginHostPort(u *url.URL, pattern string) bool {
+	pattern = strings.TrimSpace(pattern)
+	if pattern == "" {
+		return false
+	}
+	patHost := pattern
+	patPort := ""
+	if h, port, err := net.SplitHostPort(pattern); err == nil {
+		patHost = h
+		patPort = port
+	} else if !strings.HasPrefix(pattern, "[") && strings.Count(pattern, ":") == 1 {
+		h, port, _ := strings.Cut(pattern, ":")
+		patHost = h
+		patPort = port
+	}
+
+	if patPort != "" && patPort != "*" {
+		effectivePort := u.Port()
+		if effectivePort == "" {
+			if strings.EqualFold(u.Scheme, "https") {
+				effectivePort = "443"
+			} else if strings.EqualFold(u.Scheme, "http") {
+				effectivePort = "80"
+			}
+		}
+		if effectivePort != patPort {
+			return false
+		}
+	} else if patPort == "" && u.Port() != "" {
+		return false
+	}
+
+	actualHost := strings.Trim(strings.ToLower(u.Hostname()), "[]")
+	targetHost := strings.Trim(strings.ToLower(patHost), "[]")
+	if targetHost == "" {
+		return false
+	}
+	if actualHost == targetHost {
+		return true
+	}
+	if strings.HasPrefix(targetHost, "*.") {
+		suffix := targetHost[1:]
+		return strings.HasSuffix(actualHost, suffix) && len(actualHost) > len(suffix)
+	}
+	return false
+}
+
+// NormalizeWSOriginPatterns converts configured AllowedOrigins entries into
+// host[:port] patterns accepted by github.com/coder/websocket, plus skipVerify when "*" is set.
+func NormalizeWSOriginPatterns(allowed []string) ([]string, bool) {
+	patterns := []string{"127.0.0.1:*", "localhost:*", "[::1]:*"}
+	for _, raw := range allowed {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if p == "*" {
+			return nil, true
+		}
+		scheme := ""
+		if pScheme, rest, ok := strings.Cut(p, "://"); ok {
+			scheme = strings.ToLower(strings.TrimSpace(pScheme))
+			p = rest
+		}
+		p = strings.SplitN(p, "/", 2)[0]
+		if p != "" {
+			patterns = append(patterns, p)
+			if scheme == "https" && strings.HasSuffix(p, ":443") {
+				patterns = append(patterns, strings.TrimSuffix(p, ":443"))
+			} else if scheme == "http" && strings.HasSuffix(p, ":80") {
+				patterns = append(patterns, strings.TrimSuffix(p, ":80"))
+			}
+		}
+	}
+	return patterns, false
 }
 
 func requiresAuthPath(path string) bool {
@@ -118,8 +230,12 @@ func SecurityMiddleware(cfg SecurityConfig, next http.Handler) http.Handler {
 				w.Header().Set("Access-Control-Expose-Headers", "Mcp-Session-Id")
 			}
 		} else if origin := r.Header.Get("Origin"); origin != "" {
+			if len(cfg.AllowedOrigins) > 0 && !isLoopbackOrigin(origin) && !IsOriginAllowed(origin, cfg.AllowedOrigins) {
+				http.Error(w, "forbidden origin", http.StatusForbidden)
+				return
+			}
 			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Vary", "Origin")
+			appendVaryHeader(w.Header(), "Origin")
 			w.Header().Set("Access-Control-Allow-Headers", allowHeaders)
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Expose-Headers", "Mcp-Session-Id")

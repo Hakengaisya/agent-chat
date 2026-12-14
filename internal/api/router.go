@@ -90,5 +90,5 @@ func NewRouter(svc *hub.Service, mcp *mcpserver.Server, meta ServerMeta, sec Sec
 	// Embedded Web UI SPA
 	mux.Handle("/", webui.Handler())
 
-	return SecurityMiddleware(sec, mux)
+	return SecurityMiddleware(sec, GzipMiddleware(mux))
 }

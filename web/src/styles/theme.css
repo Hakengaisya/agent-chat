@@ -3737,3 +3737,9 @@ button:disabled {
 .roadmap-history-by {
   color: var(--ink-secondary);
 }
+
+
+.msg-row,
+.msg-pass-row {
+  contain: layout style;
+}
