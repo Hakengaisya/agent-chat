@@ -1,5 +1,11 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  computeMessageWindow,
+  expandWindowStartSeq,
+  INITIAL_RENDER_WINDOW,
+  windowStartSeqForTarget,
+} from "../messageWindow";
+import {
   ArrowDown,
   ArrowUp,
   AtSign,
@@ -631,9 +637,6 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(({
   );
 });
 
-const INITIAL_RENDER_WINDOW = 80;
-const RENDER_WINDOW_STEP = 80;
-
 export const MessageList: React.FC<MessageListProps> = React.memo(({
   room,
   messages,
@@ -666,8 +669,9 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   const pinnedRef = useRef(true);
   const prependAnchorRef = useRef<{ prevHeight: number; prevTop: number } | null>(null);
   const pendingJumpSeqRef = useRef<number | null>(null);
+  const expandForOlderFetchRef = useRef(false);
   const [pinnedBottom, setPinnedBottom] = useState(true);
-  const [renderWindow, setRenderWindow] = useState(INITIAL_RENDER_WINDOW);
+  const [windowAnchor, setWindowAnchor] = useState<{ slug: string; startSeq: number } | null>(null);
   const [flashSeq, setFlashSeq] = useState<number | null>(null);
   const [lightboxAtt, setLightboxAtt] = useState<Attachment | null>(null);
   const lightboxBackdropDismiss = useBackdropDismiss(() => setLightboxAtt(null));
@@ -761,16 +765,40 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     return base.filter((m) => m.is_decision);
   }, [messages, onlyDecisions]);
 
-  const { renderedMessages, hiddenEarlierCount } = useMemo(() => {
-    if (isFiltered || visibleMessages.length <= renderWindow) {
-      return { renderedMessages: visibleMessages, hiddenEarlierCount: 0 };
+  const activeStartSeq = windowAnchor && windowAnchor.slug === roomSlug ? windowAnchor.startSeq : null;
+
+  const {
+    renderedMessages,
+    hiddenEarlierCount,
+    startIndex: windowStartIndex,
+  } = useMemo(
+    () => computeMessageWindow(visibleMessages, activeStartSeq, isFiltered),
+    [visibleMessages, activeStartSeq, isFiltered],
+  );
+  const lastRenderedSeq = renderedMessages[renderedMessages.length - 1]?.seq ?? 0;
+
+  useLayoutEffect(() => {
+    if (isFiltered || visibleMessages.length === 0) return;
+    if (visibleMessages[0]?.room_slug !== roomSlug) return;
+
+    if (activeStartSeq === null) {
+      const startSeq =
+        renderedMessages[0]?.seq ??
+        visibleMessages[Math.max(0, visibleMessages.length - INITIAL_RENDER_WINDOW)]?.seq;
+      if (startSeq !== undefined) {
+        setWindowAnchor({ slug: roomSlug, startSeq });
+      }
+      return;
     }
-    const start = visibleMessages.length - renderWindow;
-    return {
-      renderedMessages: visibleMessages.slice(start),
-      hiddenEarlierCount: start,
-    };
-  }, [visibleMessages, isFiltered, renderWindow]);
+
+    if (expandForOlderFetchRef.current) {
+      expandForOlderFetchRef.current = false;
+      const firstSeq = visibleMessages[0]?.seq;
+      if (firstSeq !== undefined && firstSeq < activeStartSeq) {
+        setWindowAnchor({ slug: roomSlug, startSeq: firstSeq });
+      }
+    }
+  }, [isFiltered, roomSlug, visibleMessages, renderedMessages, activeStartSeq]);
 
   const openQuestions = useMemo(() => {
     const byId = new Map<string, Question>();
@@ -793,7 +821,8 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
 
   useEffect(() => {
     setOpenQListExpanded(false);
-    setRenderWindow(INITIAL_RENDER_WINDOW);
+    setWindowAnchor(null);
+    expandForOlderFetchRef.current = false;
     pendingJumpSeqRef.current = null;
   }, [roomSlug]);
 
@@ -846,7 +875,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
       }
     });
     return () => window.cancelAnimationFrame(id);
-  }, [renderedMessages.length, isFiltered]);
+  }, [lastRenderedSeq, renderedMessages.length, isFiltered]);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -858,12 +887,15 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
       setPinnedBottom(nextPinned);
     }
     if (hiddenEarlierCount > 0 && !isFiltered && el.scrollTop < 120) {
-      if (!prependAnchorRef.current) {
-        prependAnchorRef.current = { prevHeight: el.scrollHeight, prevTop: el.scrollTop };
+      const nextStartSeq = expandWindowStartSeq(visibleMessages, windowStartIndex);
+      if (nextStartSeq !== null && nextStartSeq !== activeStartSeq) {
+        if (!prependAnchorRef.current) {
+          prependAnchorRef.current = { prevHeight: el.scrollHeight, prevTop: el.scrollTop };
+        }
+        setWindowAnchor({ slug: roomSlug, startSeq: nextStartSeq });
       }
-      setRenderWindow((w) => Math.min(visibleMessages.length, w + RENDER_WINDOW_STEP));
     }
-  }, [hiddenEarlierCount, isFiltered, visibleMessages.length]);
+  }, [hiddenEarlierCount, isFiltered, visibleMessages, windowStartIndex, activeStartSeq, roomSlug]);
 
   const scrollAndFlash = useCallback((seq: number) => {
     const target = document.getElementById(`msg-seq-${seq}`);
@@ -883,14 +915,13 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
       pendingJumpSeqRef.current = null;
       return;
     }
-    const idx = visibleMessages.findIndex((m) => m.seq === targetSeq);
-    if (idx >= 0 && !isFiltered) {
-      const neededWindow = visibleMessages.length - idx + 10;
-      if (neededWindow > renderWindow) {
-        setRenderWindow(neededWindow);
+    if (!isFiltered) {
+      const nextStartSeq = windowStartSeqForTarget(visibleMessages, targetSeq, windowStartIndex);
+      if (nextStartSeq !== null && nextStartSeq !== activeStartSeq) {
+        setWindowAnchor({ slug: roomSlug, startSeq: nextStartSeq });
       }
     }
-  }, [visibleMessages, renderedMessages.length, isFiltered, renderWindow, scrollAndFlash]);
+  }, [visibleMessages, renderedMessages.length, isFiltered, windowStartIndex, activeStartSeq, roomSlug, scrollAndFlash]);
 
   const jumpToSeq = useCallback(
     (seq: number) => {
@@ -898,13 +929,16 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
         pendingJumpSeqRef.current = null;
         return;
       }
-      const idx = visibleMessages.findIndex((m) => m.seq === seq);
-      if (idx >= 0) {
+      const nextStartSeq = windowStartSeqForTarget(visibleMessages, seq, windowStartIndex);
+      if (nextStartSeq !== null) {
         pendingJumpSeqRef.current = seq;
         if (!isFiltered) {
-          const neededWindow = visibleMessages.length - idx + 10;
-          setRenderWindow((w) => Math.max(w, neededWindow));
+          setWindowAnchor({ slug: roomSlug, startSeq: nextStartSeq });
         }
+        return;
+      }
+      if (visibleMessages.some((m) => m.seq === seq)) {
+        pendingJumpSeqRef.current = seq;
         return;
       }
       pendingJumpSeqRef.current = seq;
@@ -914,7 +948,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
         }
       });
     },
-    [visibleMessages, isFiltered, scrollAndFlash, onEnsureSeqLoaded],
+    [visibleMessages, windowStartIndex, isFiltered, roomSlug, scrollAndFlash, onEnsureSeqLoaded],
   );
 
   const handleLoadOlderClick = useCallback(() => {
@@ -925,22 +959,28 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
       setPinnedBottom(false);
     }
     if (hiddenEarlierCount > 0) {
-      setRenderWindow((w) => Math.min(visibleMessages.length, w + RENDER_WINDOW_STEP));
+      const nextStartSeq = expandWindowStartSeq(visibleMessages, windowStartIndex);
+      if (nextStartSeq !== null) {
+        setWindowAnchor({ slug: roomSlug, startSeq: nextStartSeq });
+      } else {
+        prependAnchorRef.current = null;
+      }
       return;
     }
+    expandForOlderFetchRef.current = true;
     void onLoadOlderMessages().then(
       (added) => {
         if (added === 0) {
+          expandForOlderFetchRef.current = false;
           prependAnchorRef.current = null;
-        } else {
-          setRenderWindow((w) => Math.max(w, visibleMessages.length) + added);
         }
       },
       () => {
+        expandForOlderFetchRef.current = false;
         prependAnchorRef.current = null;
       },
     );
-  }, [hiddenEarlierCount, onLoadOlderMessages, visibleMessages.length]);
+  }, [hiddenEarlierCount, onLoadOlderMessages, visibleMessages, windowStartIndex, roomSlug]);
 
   const startMentionPlayback = useCallback(
     (source: Message[]) => {

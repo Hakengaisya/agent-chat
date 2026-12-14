@@ -86,24 +86,34 @@ func IsOriginAllowed(origin string, allowed []string) bool {
 		}
 		if strings.Contains(p, "://") {
 			pScheme, pRest, _ := strings.Cut(p, "://")
-			if !strings.EqualFold(u.Scheme, strings.TrimSpace(pScheme)) {
+			scheme := strings.TrimSpace(pScheme)
+			if !strings.EqualFold(u.Scheme, scheme) {
 				continue
 			}
 			hostPort := strings.SplitN(pRest, "/", 2)[0]
-			if matchOriginHostPort(u, hostPort) {
+			if matchOriginHostPort(u, scheme, hostPort) {
 				return true
 			}
 			continue
 		}
 		hostPort := strings.SplitN(p, "/", 2)[0]
-		if matchOriginHostPort(u, hostPort) {
+		if matchOriginHostPort(u, "", hostPort) {
 			return true
 		}
 	}
 	return false
 }
 
-func matchOriginHostPort(u *url.URL, pattern string) bool {
+func canonicalOriginPort(scheme, rawPort string) string {
+	p := strings.TrimSpace(rawPort)
+	if (strings.EqualFold(scheme, "https") && p == "443") ||
+		(strings.EqualFold(scheme, "http") && p == "80") {
+		return ""
+	}
+	return p
+}
+
+func matchOriginHostPort(u *url.URL, patScheme, pattern string) bool {
 	pattern = strings.TrimSpace(pattern)
 	if pattern == "" {
 		return false
@@ -119,20 +129,14 @@ func matchOriginHostPort(u *url.URL, pattern string) bool {
 		patPort = port
 	}
 
-	if patPort != "" && patPort != "*" {
-		effectivePort := u.Port()
-		if effectivePort == "" {
-			if strings.EqualFold(u.Scheme, "https") {
-				effectivePort = "443"
-			} else if strings.EqualFold(u.Scheme, "http") {
-				effectivePort = "80"
-			}
+	if patPort != "*" {
+		effectiveScheme := patScheme
+		if effectiveScheme == "" {
+			effectiveScheme = u.Scheme
 		}
-		if effectivePort != patPort {
+		if canonicalOriginPort(u.Scheme, u.Port()) != canonicalOriginPort(effectiveScheme, patPort) {
 			return false
 		}
-	} else if patPort == "" && u.Port() != "" {
-		return false
 	}
 
 	actualHost := strings.Trim(strings.ToLower(u.Hostname()), "[]")
@@ -170,10 +174,26 @@ func NormalizeWSOriginPatterns(allowed []string) ([]string, bool) {
 		p = strings.SplitN(p, "/", 2)[0]
 		if p != "" {
 			patterns = append(patterns, p)
-			if scheme == "https" && strings.HasSuffix(p, ":443") {
-				patterns = append(patterns, strings.TrimSuffix(p, ":443"))
-			} else if scheme == "http" && strings.HasSuffix(p, ":80") {
-				patterns = append(patterns, strings.TrimSuffix(p, ":80"))
+			hasExplicitPort := false
+			if _, _, err := net.SplitHostPort(p); err == nil {
+				hasExplicitPort = true
+			} else if !strings.HasPrefix(p, "[") && strings.Count(p, ":") == 1 {
+				hasExplicitPort = true
+			}
+			if scheme == "https" {
+				if strings.HasSuffix(p, ":443") {
+					patterns = append(patterns, strings.TrimSuffix(p, ":443"))
+				} else if !hasExplicitPort {
+					patterns = append(patterns, p+":443")
+				}
+			} else if scheme == "http" {
+				if strings.HasSuffix(p, ":80") {
+					patterns = append(patterns, strings.TrimSuffix(p, ":80"))
+				} else if !hasExplicitPort {
+					patterns = append(patterns, p+":80")
+				}
+			} else if !hasExplicitPort {
+				patterns = append(patterns, p+":80", p+":443")
 			}
 		}
 	}

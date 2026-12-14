@@ -531,3 +531,99 @@ func TestWebSocketMidReplayDisconnectResumesWithoutGap(t *testing.T) {
 		t.Fatalf("trailing resumed event_seq (%d) < lastDeliveredSeq (%d)", resumedSeq, lastDeliveredSeq)
 	}
 }
+
+type headerSpyWriter struct {
+	hdr         http.Header
+	wroteHeader bool
+	status      int
+	body        bytes.Buffer
+}
+
+func newHeaderSpyWriter() *headerSpyWriter {
+	return &headerSpyWriter{hdr: make(http.Header)}
+}
+
+func (s *headerSpyWriter) Header() http.Header { return s.hdr }
+func (s *headerSpyWriter) WriteHeader(code int) {
+	if !s.wroteHeader {
+		s.wroteHeader = true
+		s.status = code
+	}
+}
+func (s *headerSpyWriter) Write(p []byte) (int, error) {
+	if !s.wroteHeader {
+		s.WriteHeader(http.StatusOK)
+	}
+	return s.body.Write(p)
+}
+
+func TestGzipMiddlewareSniffsSmallUnsetContentTypeAndSkipsEmptyClose(t *testing.T) {
+	// 1. < 1 KiB payload without Content-Type preserves detected MIME type before WriteHeader.
+	smallHandler := api.GzipMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("<!doctype html><html><body>hi</body></html>"))
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/small", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	spySmall := newHeaderSpyWriter()
+	smallHandler.ServeHTTP(spySmall, req)
+	if !spySmall.wroteHeader || spySmall.status != http.StatusOK {
+		t.Fatalf("expected 200 status for small HTML response, got wrote=%v status=%d", spySmall.wroteHeader, spySmall.status)
+	}
+	if ct := spySmall.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Fatalf("expected sniffed text/html Content-Type header, got %q", ct)
+	}
+
+	// 2. Handler panicking before calling WriteHeader or Write must not emit premature HTTP 200 on Close.
+	panicHandler := api.GzipMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		panic("boom")
+	}))
+	spyPanic := newHeaderSpyWriter()
+	func() {
+		defer func() { _ = recover() }()
+		reqP := httptest.NewRequest(http.MethodGet, "/panic", nil)
+		reqP.Header.Set("Accept-Encoding", "gzip")
+		panicHandler.ServeHTTP(spyPanic, reqP)
+	}()
+	if spyPanic.wroteHeader {
+		t.Fatalf("expected Close() after panic before write not to emit HTTP status, got status=%d", spyPanic.status)
+	}
+}
+
+func TestAllowedOriginsSymmetricDefaultPortsHTTPAndWS(t *testing.T) {
+	ts, _ := newGatewayTestServer(t, "", true, []string{"https://app.example.com"})
+
+	for _, origin := range []string{"https://app.example.com", "https://app.example.com:443"} {
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/rooms", nil)
+		req.Header.Set("Origin", origin)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("HTTP %s failed: %v", origin, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("origin %s: got HTTP %d, want 200", origin, resp.StatusCode)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+		conn, _, wsErr := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+			HTTPHeader: http.Header{"Origin": {origin}},
+		})
+		cancel()
+		if wsErr != nil {
+			t.Fatalf("origin %s: expected WS upgrade success, got %v", origin, wsErr)
+		}
+		_ = conn.Close(websocket.StatusNormalClosure, "")
+	}
+
+	reqBad, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/rooms", nil)
+	reqBad.Header.Set("Origin", "https://app.example.com:8443")
+	respBad, err := http.DefaultClient.Do(reqBad)
+	if err != nil {
+		t.Fatalf("HTTP bad port failed: %v", err)
+	}
+	_ = respBad.Body.Close()
+	if respBad.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for explicit non-default port :8443, got %d", respBad.StatusCode)
+	}
+}

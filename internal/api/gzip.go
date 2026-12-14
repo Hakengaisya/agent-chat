@@ -237,6 +237,13 @@ func (g *gzipResponseWriter) commit(allowGzip bool, directPayload []byte) error 
 		return nil
 	}
 
+	if hdr.Get("Content-Type") == "" && ct != "" &&
+		status >= 200 &&
+		status != http.StatusNoContent &&
+		status != http.StatusNotModified &&
+		status != http.StatusPartialContent {
+		hdr.Set("Content-Type", ct)
+	}
 	g.w.WriteHeader(status)
 	if g.buf.Len() > 0 {
 		if _, err := g.w.Write(g.buf.Bytes()); err != nil {
@@ -266,6 +273,9 @@ func (g *gzipResponseWriter) Flush() {
 
 func (g *gzipResponseWriter) Close() {
 	if !g.decided {
+		if !g.hasStatus && g.buf.Len() == 0 {
+			return
+		}
 		_ = g.commit(false, nil)
 		return
 	}

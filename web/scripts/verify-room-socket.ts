@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { createServer } from "vite";
 
-type FakeTimerEntry = { fn: () => void };
+interface FakeTimerEntry {
+  fn: () => void;
+}
 
 class FakeWebSocket {
   static instances: FakeWebSocket[] = [];
@@ -85,11 +88,26 @@ function makeRoomMessage(seq: number, content: string) {
   };
 }
 
-async function main() {
-  const { RoomSocket } = await import("../src/api/client");
-  const seenTypes: string[] = [];
+const server = await createServer({
+  server: { middlewareMode: true },
+  appType: "custom",
+  logLevel: "silent",
+});
 
-  const sock = new RoomSocket({
+try {
+  const clientMod = (await server.ssrLoadModule("/src/api/client.ts")) as {
+    RoomSocket: new (opts: {
+      onEvent: (ev: { type: string }) => void;
+      onStateChange: (s: string) => void;
+    }) => {
+      connect: () => void;
+      reconnectNow: () => void;
+      close: () => void;
+    };
+  };
+
+  const seenTypes: string[] = [];
+  const sock = new clientMod.RoomSocket({
     onEvent: (ev) => seenTypes.push(ev.type),
     onStateChange: () => {},
   });
@@ -183,9 +201,6 @@ async function main() {
   ]);
   console.log("PASS 4: reconnect #3 used seq=14 and reconnectNow cleared cursor");
   console.log("ALL 4 ROOM_SOCKET RESUME CASES PASSED");
+} finally {
+  await server.close();
 }
-
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
