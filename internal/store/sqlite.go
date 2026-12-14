@@ -29,6 +29,14 @@ type Store struct {
 	shared           bool
 	translatorsMu    sync.RWMutex
 	errorTranslators []ErrorTranslator
+	nowFunc          func() time.Time
+}
+
+func (s *Store) utcNow() time.Time {
+	if s.nowFunc != nil {
+		return s.nowFunc().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // RegisterErrorTranslator registers a custom error translator evaluated on store write errors.
