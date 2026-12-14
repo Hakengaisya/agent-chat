@@ -279,46 +279,56 @@ func TestWebSocketReconnectReplayAndResync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial 2: %v", err)
 	}
-	_, resBytes, err := conn2.Read(ctx)
-	if err != nil {
-		t.Fatalf("read resumed: %v", err)
-	}
-	var resEv struct {
-		Type    string `json:"type"`
-		Payload struct {
-			BootID   string `json:"boot_id"`
-			EventSeq uint64 `json:"event_seq"`
-			Replayed int    `json:"replayed"`
-		} `json:"payload"`
-	}
-	if err := json.Unmarshal(resBytes, &resEv); err != nil {
-		t.Fatalf("unmarshal resumed: %v", err)
-	}
-	if resEv.Type != "resumed" || resEv.Payload.BootID != snap1.Payload.BootID || resEv.Payload.Replayed < 2 {
-		t.Fatalf("expected resumed frame with >=2 replayed events, got %+v", resEv)
-	}
-
 	gotMsgs := 0
-	for i := 0; i < 6 && gotMsgs < 2; i++ {
+	var gotResumed *struct {
+		BootID   string `json:"boot_id"`
+		EventSeq uint64 `json:"event_seq"`
+		Replayed int    `json:"replayed"`
+	}
+	for i := 0; i < 12; i++ {
 		_, b, err := conn2.Read(ctx)
 		if err != nil {
-			t.Fatalf("read replayed ev: %v", err)
+			t.Fatalf("read replayed frame: %v", err)
 		}
 		var ev struct {
-			Seq     uint64 `json:"seq"`
-			Type    string `json:"type"`
-			Payload struct {
-				Content string `json:"content"`
-			} `json:"payload"`
+			Seq     uint64          `json:"seq"`
+			Type    string          `json:"type"`
+			Payload json.RawMessage `json:"payload"`
 		}
-		_ = json.Unmarshal(b, &ev)
-		if ev.Type == "message.created" && strings.HasPrefix(ev.Payload.Content, "Offline missed ") {
-			gotMsgs++
+		if err := json.Unmarshal(b, &ev); err != nil {
+			t.Fatalf("unmarshal frame: %v", err)
+		}
+		if ev.Type == "resumed" {
+			if gotMsgs != 2 {
+				t.Fatalf("resumed arrived before all replayed messages (gotMsgs=%d)", gotMsgs)
+			}
+			var p struct {
+				BootID   string `json:"boot_id"`
+				EventSeq uint64 `json:"event_seq"`
+				Replayed int    `json:"replayed"`
+			}
+			if err := json.Unmarshal(ev.Payload, &p); err != nil {
+				t.Fatalf("unmarshal resumed payload: %v", err)
+			}
+			gotResumed = &p
+			break
+		}
+		if ev.Type == "message.created" {
+			var p struct {
+				Content string `json:"content"`
+			}
+			_ = json.Unmarshal(ev.Payload, &p)
+			if strings.HasPrefix(p.Content, "Offline missed ") {
+				gotMsgs++
+			}
 		}
 	}
 	_ = conn2.Close(websocket.StatusNormalClosure, "")
 	if gotMsgs != 2 {
-		t.Fatalf("expected 2 replayed missed messages, got %d", gotMsgs)
+		t.Fatalf("expected 2 replayed missed messages before resumed, got %d", gotMsgs)
+	}
+	if gotResumed == nil || gotResumed.BootID != snap1.Payload.BootID || gotResumed.Replayed < 2 || gotResumed.EventSeq == 0 {
+		t.Fatalf("expected trailing resumed payload with boot_id & replayed>=2, got %+v", gotResumed)
 	}
 
 	// Unknown boot_id or malformed after_event_seq must trigger snapshot resync=true.
@@ -371,5 +381,153 @@ func TestCoalescePendingEventsPreservesCriticalEvents(t *testing.T) {
 		if out[i].Seq != want {
 			t.Fatalf("out[%d].Seq = %d, want %d", i, out[i].Seq, want)
 		}
+	}
+}
+
+func TestWebSocketMidReplayDisconnectResumesWithoutGap(t *testing.T) {
+	ts, svc := newGatewayTestServer(t, "", false, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+
+	conn1, _, err := websocket.Dial(ctx, wsBase, nil)
+	if err != nil {
+		t.Fatalf("dial 1: %v", err)
+	}
+	_, snapBytes, err := conn1.Read(ctx)
+	if err != nil {
+		t.Fatalf("read snap1: %v", err)
+	}
+	var snap1 struct {
+		Type    string `json:"type"`
+		Payload struct {
+			BootID string `json:"boot_id"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal(snapBytes, &snap1); err != nil || snap1.Payload.BootID == "" {
+		t.Fatalf("unexpected initial snapshot: err=%v body=%s", err, string(snapBytes))
+	}
+
+	if _, err := svc.PostHumanMessage(ctx, "general", "Haku", "Baseline M0", domain.KindChat, nil, nil, "", domain.ReviewNone, nil); err != nil {
+		t.Fatalf("post m0: %v", err)
+	}
+	var cursorSeq uint64
+	for i := 0; i < 6; i++ {
+		_, b, err := conn1.Read(ctx)
+		if err != nil {
+			t.Fatalf("read m0 ev: %v", err)
+		}
+		var ev struct {
+			Seq  uint64 `json:"seq"`
+			Type string `json:"type"`
+		}
+		_ = json.Unmarshal(b, &ev)
+		if ev.Seq > cursorSeq {
+			cursorSeq = ev.Seq
+		}
+		if ev.Type == "message.created" {
+			break
+		}
+	}
+	_ = conn1.Close(websocket.StatusNormalClosure, "")
+
+	for i := 1; i <= 5; i++ {
+		if _, err := svc.PostHumanMessage(ctx, "general", "Haku", fmt.Sprintf("Offline-%d", i), domain.KindChat, nil, nil, "", domain.ReviewNone, nil); err != nil {
+			t.Fatalf("post offline-%d: %v", i, err)
+		}
+	}
+
+	// Simulate dropping mid-replay after reading only 2 of 5 missed messages.
+	conn2, _, err := websocket.Dial(ctx, fmt.Sprintf("%s?boot_id=%s&after_event_seq=%d", wsBase, snap1.Payload.BootID, cursorSeq), nil)
+	if err != nil {
+		t.Fatalf("dial 2: %v", err)
+	}
+	var midSeq uint64
+	var firstBatch []string
+	for len(firstBatch) < 2 {
+		_, b, err := conn2.Read(ctx)
+		if err != nil {
+			t.Fatalf("read partial replay: %v", err)
+		}
+		var ev struct {
+			Seq     uint64          `json:"seq"`
+			Type    string          `json:"type"`
+			Payload json.RawMessage `json:"payload"`
+		}
+		_ = json.Unmarshal(b, &ev)
+		if ev.Type == "resumed" {
+			t.Fatalf("resumed must not be sent before all replay frames complete (firstBatch=%v)", firstBatch)
+		}
+		if ev.Seq > midSeq {
+			midSeq = ev.Seq
+		}
+		if ev.Type == "message.created" {
+			var p struct {
+				Content string `json:"content"`
+			}
+			_ = json.Unmarshal(ev.Payload, &p)
+			firstBatch = append(firstBatch, p.Content)
+		}
+	}
+	_ = conn2.Close(websocket.StatusNormalClosure, "")
+	if strings.Join(firstBatch, ",") != "Offline-1,Offline-2" {
+		t.Fatalf("unexpected partial replay batch: %v", firstBatch)
+	}
+
+	// Reconnect using midSeq (last delivered frame seq): must replay Offline-3..Offline-5, then trailing resumed.
+	conn3, _, err := websocket.Dial(ctx, fmt.Sprintf("%s?boot_id=%s&after_event_seq=%d", wsBase, snap1.Payload.BootID, midSeq), nil)
+	if err != nil {
+		t.Fatalf("dial 3: %v", err)
+	}
+	defer func() { _ = conn3.Close(websocket.StatusNormalClosure, "") }()
+
+	var remaining []string
+	var lastDeliveredSeq uint64
+	var resumedSeq uint64
+	sawResumed := false
+	for i := 0; i < 16; i++ {
+		_, b, err := conn3.Read(ctx)
+		if err != nil {
+			t.Fatalf("read conn3: %v", err)
+		}
+		var ev struct {
+			Seq     uint64          `json:"seq"`
+			Type    string          `json:"type"`
+			Payload json.RawMessage `json:"payload"`
+		}
+		_ = json.Unmarshal(b, &ev)
+		if ev.Type == "resumed" {
+			var p struct {
+				BootID   string `json:"boot_id"`
+				EventSeq uint64 `json:"event_seq"`
+				Replayed int    `json:"replayed"`
+			}
+			_ = json.Unmarshal(ev.Payload, &p)
+			if p.BootID != snap1.Payload.BootID {
+				t.Fatalf("unexpected boot_id in trailing resumed: %+v", p)
+			}
+			resumedSeq = p.EventSeq
+			sawResumed = true
+			break
+		}
+		if ev.Seq > lastDeliveredSeq {
+			lastDeliveredSeq = ev.Seq
+		}
+		if ev.Type == "message.created" {
+			var p struct {
+				Content string `json:"content"`
+			}
+			_ = json.Unmarshal(ev.Payload, &p)
+			remaining = append(remaining, p.Content)
+		}
+	}
+	if !sawResumed {
+		t.Fatalf("did not receive trailing resumed frame")
+	}
+	if strings.Join(remaining, ",") != "Offline-3,Offline-4,Offline-5" {
+		t.Fatalf("expected Offline-3,Offline-4,Offline-5 after mid-replay resume, got %v", remaining)
+	}
+	if resumedSeq < lastDeliveredSeq {
+		t.Fatalf("trailing resumed event_seq (%d) < lastDeliveredSeq (%d)", resumedSeq, lastDeliveredSeq)
 	}
 }

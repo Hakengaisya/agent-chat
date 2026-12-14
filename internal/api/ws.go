@@ -82,21 +82,22 @@ func (h *Handlers) WebSocket(w http.ResponseWriter, r *http.Request) {
 	defer func() { sub.Close() }()
 
 	if resume.Resumed {
+		replayed := coalescePendingEvents(resume.Replay)
+		for _, ev := range replayed {
+			if err := writeEvent(ev); err != nil {
+				return
+			}
+		}
 		if err := writeEvent(domain.WSEvent{
 			Type: "resumed",
 			TS:   time.Now().UTC(),
 			Payload: map[string]any{
 				"boot_id":   resume.BootID,
 				"event_seq": resume.CurrentSeq,
-				"replayed":  len(resume.Replay),
+				"replayed":  len(replayed),
 			},
 		}); err != nil {
 			return
-		}
-		for _, ev := range coalescePendingEvents(resume.Replay) {
-			if err := writeEvent(ev); err != nil {
-				return
-			}
 		}
 	} else {
 		rooms, err := h.svc.ListRooms(readCtx, true)
