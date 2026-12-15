@@ -3574,8 +3574,35 @@ button:disabled {
   font-size: 12.5px;
   line-height: 1.55;
   color: var(--ink-secondary);
-  white-space: pre-wrap;
   word-break: break-word;
+}
+
+.roadmap-item-details-body .md-content {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: inherit;
+}
+
+.roadmap-item-details-body .md-content > :first-child {
+  margin-top: 0;
+}
+
+.roadmap-item-details-body .md-content > :last-child {
+  margin-bottom: 0;
+}
+
+.roadmap-item-details-body .md-content p,
+.roadmap-item-details-body .md-content ul,
+.roadmap-item-details-body .md-content ol,
+.roadmap-item-details-body .md-content pre,
+.roadmap-item-details-body .md-content blockquote,
+.roadmap-item-details-body .md-content table {
+  margin: 6px 0;
+}
+
+.roadmap-item-details-body .md-content ul,
+.roadmap-item-details-body .md-content ol {
+  padding-left: 18px;
 }
 
 .roadmap-item-details-empty {

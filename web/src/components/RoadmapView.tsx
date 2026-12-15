@@ -19,11 +19,18 @@ import {
   type RoadmapItem,
   type RoadmapStatus,
   type Room,
+  type ThemeMode,
 } from "../types/domain";
 import { api } from "../api/client";
+import { mentionIndex } from "../mentions";
+import { MarkdownRenderer } from "./MarkdownRenderer";
+
+const EMPTY_MENTION_INDEX = mentionIndex([]);
+const EMPTY_RECIPIENTS: readonly string[] = [];
 
 interface RoadmapViewProps {
   room: Room;
+  theme: ThemeMode;
   authorName?: string;
   update?: RoadmapItem[];
   reloadNonce?: number;
@@ -100,6 +107,7 @@ function getCompletionRecords(item: RoadmapItem): RoadmapCompletion[] {
 
 export const RoadmapView: React.FC<RoadmapViewProps> = ({
   room,
+  theme,
   authorName,
   update,
   reloadNonce = 0,
@@ -720,7 +728,14 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
                           {isExpanded && (
                             <div className="roadmap-item-details">
                               {item.details ? (
-                                <div className="roadmap-item-details-body">{item.details}</div>
+                                <div className="roadmap-item-details-body">
+                                  <MarkdownRenderer
+                                    content={item.details}
+                                    theme={theme}
+                                    names={EMPTY_MENTION_INDEX}
+                                    recipients={EMPTY_RECIPIENTS}
+                                  />
+                                </div>
                               ) : (
                                 <div className="roadmap-item-details-empty">No details provided.</div>
                               )}
@@ -855,7 +870,14 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
                         {isExpanded && (
                           <div className="roadmap-item-details">
                             {item.details ? (
-                              <div className="roadmap-item-details-body">{item.details}</div>
+                              <div className="roadmap-item-details-body">
+                                <MarkdownRenderer
+                                  content={item.details}
+                                  theme={theme}
+                                  names={EMPTY_MENTION_INDEX}
+                                  recipients={EMPTY_RECIPIENTS}
+                                />
+                              </div>
                             ) : (
                               <div className="roadmap-item-details-empty">No details provided.</div>
                             )}

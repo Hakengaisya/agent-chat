@@ -1393,6 +1393,7 @@ export const App: React.FC = () => {
           <RoadmapView
             key={activeRoom.slug}
             room={activeRoom}
+            theme={theme}
             authorName={humanNickname}
             update={roadmapUpdate && roadmapUpdate.roomSlug === activeRoom.slug ? roadmapUpdate.items : undefined}
             reloadNonce={roadmapReloadNonce}
