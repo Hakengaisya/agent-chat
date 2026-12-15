@@ -44,8 +44,11 @@ func TestEmbeddedLicenseAndNoticeTexts(t *testing.T) {
 	if !strings.Contains(agentchat.NoticeText, "SPDX-License-Identifier: GPL-3.0-only") {
 		t.Fatalf("embedded NOTICE missing GPL-3.0-only identifier")
 	}
+	if !strings.Contains(agentchat.NoticeText, "Copyright (c) 2026 brkDOTstl, Haku0002, and AgentChat Contributors") {
+		t.Fatalf("embedded NOTICE missing current brkDOTstl, Haku0002, and AgentChat Contributors copyright")
+	}
 	if !strings.Contains(agentchat.NoticeText, "Copyright (c) 2026 AgentChat Contributors") {
-		t.Fatalf("embedded NOTICE missing AgentChat Contributors copyright")
+		t.Fatalf("embedded NOTICE missing preserved earlier MIT AgentChat Contributors copyright")
 	}
 	if !strings.Contains(agentchat.NoticeText, "MIT License") ||
 		!strings.Contains(agentchat.NoticeText, "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND") {
