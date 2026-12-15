@@ -45,6 +45,7 @@ func shouldSkipGzipRequest(r *http.Request) bool {
 	p := r.URL.Path
 	if p == "/ws" ||
 		strings.HasPrefix(p, "/mcp") ||
+		strings.HasPrefix(p, "/api/v1/updates") ||
 		strings.Contains(p, "/attachments/") ||
 		strings.HasSuffix(p, "/wait") {
 		return true

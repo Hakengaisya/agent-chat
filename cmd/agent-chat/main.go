@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/agent-chat/agent-chat/internal/mcpserver"
 	"github.com/agent-chat/agent-chat/internal/profile"
 	"github.com/agent-chat/agent-chat/internal/store"
+	"github.com/agent-chat/agent-chat/internal/updater"
 )
 
 var appVersion = profile.Current.Version
@@ -59,6 +61,8 @@ func main() {
 
 	var err error
 	switch sub {
+	case updater.RestartCommand:
+		err = updater.RunRestart(args)
 	case "serve":
 		err = runServe(args)
 	case "mcp-stdio":
@@ -225,6 +229,14 @@ func runServe(args []string) error {
 	exe, _ := os.Executable()
 	svc.SetRuntimeInfo(webURL, exe)
 
+	restart := make(chan struct{})
+	updates := updater.New(updater.Options{
+		DBPath:    st.Path(),
+		Addr:      actualAddr,
+		ServeArgs: restartArgs(args),
+		Shutdown:  sync.OnceFunc(func() { close(restart) }),
+	})
+
 	router := api.NewRouter(svc, mcp, api.ServerMeta{
 		Version:          appVersion,
 		Addr:             actualAddr,
@@ -236,7 +248,7 @@ func runServe(args []string) error {
 		Token:            *token,
 		AllowNonLoopback: *allowNonLoopback,
 		AllowedOrigins:   allowedOrigins,
-	})
+	}, api.WithUpdater(updates))
 
 	srv := &http.Server{
 		Handler:           router,
@@ -268,6 +280,12 @@ func runServe(args []string) error {
 	}
 
 	select {
+	case <-restart:
+		fmt.Fprintf(os.Stderr, "\nRestarting %s Hub on the updated build...\n", profile.Current.AppName)
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+		return nil
 	case <-ctx.Done():
 		fmt.Fprintf(os.Stderr, "\nShutting down %s Hub...\n", profile.Current.AppName)
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -277,6 +295,19 @@ func runServe(args []string) error {
 	case err := <-errCh:
 		return err
 	}
+}
+
+func restartArgs(args []string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--open" || arg == "-open" ||
+			strings.HasPrefix(arg, "--open=") || strings.HasPrefix(arg, "-open=") {
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out
 }
 
 func runMCPStdio(args []string) error {

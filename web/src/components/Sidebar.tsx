@@ -3,6 +3,7 @@ import {
   Archive,
   ChevronDown,
   ChevronRight,
+  Download,
   ListChecks,
   MessageSquareCode,
   Moon,
@@ -24,10 +25,12 @@ interface SidebarProps {
   activeSlug: string;
   connectionState: ConnectionState;
   theme: ThemeMode;
+  updateAvailable?: boolean;
   onSelectRoom: (slug: string) => void;
   onOpenCreateRoom: () => void;
   onOpenConnect: () => void;
   onOpenChannelSettings: () => void;
+  onOpenUpdates: () => void;
   onToggleTheme: () => void;
 }
 
@@ -37,10 +40,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   activeSlug,
   connectionState,
   theme,
+  updateAvailable = false,
   onSelectRoom,
   onOpenCreateRoom,
   onOpenConnect,
   onOpenChannelSettings,
+  onOpenUpdates,
   onToggleTheme,
 }) => {
   const [showArchived, setShowArchived] = useState(false);
@@ -158,6 +163,15 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             onClick={onOpenChannelSettings}
           >
             <Settings size={15} />
+          </button>
+          <button
+            type="button"
+            className={updateAvailable ? "icon-btn update-btn has-update" : "icon-btn update-btn"}
+            title={updateAvailable ? "发现新版本 — 点击查看更新" : "检查应用更新"}
+            aria-label="Open updates"
+            onClick={onOpenUpdates}
+          >
+            <Download size={15} />
           </button>
           <button
             type="button"

@@ -232,3 +232,12 @@ func TestPrintUsageIncludesNewCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestRestartArgsStripsOpen(t *testing.T) {
+	got := restartArgs([]string{"--open", "--addr", "127.0.0.1:47291", "-open", "--open=true", "-open=false", "--db", "test.db"})
+	want := `["--addr","127.0.0.1:47291","--db","test.db"]`
+	b, _ := json.Marshal(got)
+	if string(b) != want {
+		t.Fatalf("restartArgs = %s, want %s", string(b), want)
+	}
+}

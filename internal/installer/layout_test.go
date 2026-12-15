@@ -376,3 +376,64 @@ func TestUpdateLegacyBinWritableAndLockedWindows(t *testing.T) {
 		t.Log("legacy rename succeeded while running on this filesystem; continuing")
 	}
 }
+
+func TestRestoreAndVerifyInstalled(t *testing.T) {
+	root := t.TempDir()
+	buildInstalled := func(label string) string {
+		t.Helper()
+		tmp := t.TempDir()
+		exe := buildStubCLI(t, tmp, label)
+		id, err := BundleID(exe)
+		if err != nil {
+			t.Fatalf("BundleID(%s): %v", label, err)
+		}
+		dest := filepath.Join(root, "versions", id)
+		if err := os.MkdirAll(dest, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", dest, err)
+		}
+		data, err := os.ReadFile(exe)
+		if err != nil {
+			t.Fatalf("read stub: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dest, programName()), data, 0o700); err != nil {
+			t.Fatalf("write installed stub: %v", err)
+		}
+		return id
+	}
+
+	idA := buildInstalled("1.0")
+	idB := buildInstalled("2.0")
+
+	if err := VerifyInstalled(root, idA); err != nil {
+		t.Fatalf("VerifyInstalled(idA) failed: %v", err)
+	}
+	if err := VerifyInstalled(root, "not-hex"); err == nil {
+		t.Fatalf("expected VerifyInstalled to reject invalid pointer")
+	}
+
+	if err := restoreInRoot(root, idB, idA); err != nil {
+		t.Fatalf("restoreInRoot(idB, idA): %v", err)
+	}
+	active, previous := selectedInRoot(root)
+	if active != idB || previous != idA {
+		t.Fatalf("after restore got active=%s previous=%s, want %s / %s", active, previous, idB, idA)
+	}
+
+	if err := restoreInRoot(root, idA, strings.Repeat("f", 64)); err != nil {
+		t.Fatalf("restoreInRoot fallback: %v", err)
+	}
+	active, previous = selectedInRoot(root)
+	if active != idA || previous != idA {
+		t.Fatalf("after fallback restore got active=%s previous=%s, want %s / %s", active, previous, idA, idA)
+	}
+
+	if err := os.WriteFile(filepath.Join(root, "versions", idB, programName()), []byte("corrupt"), 0o700); err != nil {
+		t.Fatalf("corrupt idB: %v", err)
+	}
+	if err := VerifyInstalled(root, idB); err == nil {
+		t.Fatalf("expected VerifyInstalled to fail on tampered binary")
+	}
+	if err := restoreInRoot(root, idB, idA); err == nil {
+		t.Fatalf("expected restoreInRoot to fail on tampered active binary")
+	}
+}

@@ -34,6 +34,7 @@ import { ConnectModal } from "./components/ConnectModal";
 import { CreateRoomModal } from "./components/CreateRoomModal";
 import { DivergenceModal } from "./components/DivergenceModal";
 import { ChannelsSettingsModal, type RoomSettingsPatch } from "./components/ChannelsSettingsModal";
+import { UpdateModal } from "./components/UpdateModal";
 import { TokenGateModal } from "./components/TokenGateModal";
 import { applyRoomDeleted, canDeleteRoom } from "./channelDelete";
 
@@ -174,6 +175,8 @@ export const App: React.FC = () => {
   const [showCreateRoom, setShowCreateRoom] = useState(false);
   const [showDivergence, setShowDivergence] = useState(false);
   const [showChannelSettings, setShowChannelSettings] = useState(false);
+  const [showUpdates, setShowUpdates] = useState(false);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
   const [mobileMembersOpen, setMobileMembersOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -1294,6 +1297,11 @@ export const App: React.FC = () => {
   const closeDivergence = useCallback(() => setShowDivergence(false), []);
   const openChannelSettings = useCallback(() => setShowChannelSettings(true), []);
   const closeChannelSettings = useCallback(() => setShowChannelSettings(false), []);
+  const openUpdates = useCallback(() => setShowUpdates(true), []);
+  const closeUpdates = useCallback(() => setShowUpdates(false), []);
+  const handleUpdateStatus = useCallback((info: { available: boolean }) => {
+    setUpdateAvailable(info.available);
+  }, []);
   const openMobileMembers = useCallback(() => setMobileMembersOpen(true), []);
   const closeMobileMembers = useCallback(() => setMobileMembersOpen(false), []);
   const toggleTheme = useCallback(() => setTheme((prev) => (prev === "dark" ? "light" : "dark")), []);
@@ -1318,10 +1326,12 @@ export const App: React.FC = () => {
         activeSlug={activeRoom.slug}
         connectionState={connectionState}
         theme={theme}
+        updateAvailable={updateAvailable}
         onSelectRoom={handleSelectRoom}
         onOpenCreateRoom={openCreateRoom}
         onOpenConnect={openConnect}
         onOpenChannelSettings={openChannelSettings}
+        onOpenUpdates={openUpdates}
         onToggleTheme={toggleTheme}
       />
 
@@ -1509,6 +1519,13 @@ export const App: React.FC = () => {
           onUpdateRoom={handleUpdateAnyRoom}
           onDeleteRoom={handleDeleteRoom}
           onNotify={notify}
+        />
+      )}
+
+      {showUpdates && (
+        <UpdateModal
+          onClose={closeUpdates}
+          onStatus={handleUpdateStatus}
         />
       )}
 

@@ -238,6 +238,34 @@ func selectedInRoot(root string) (active, previous string) {
 	return read(activeFile), read(previousFile)
 }
 
+// Restore selects active again after a failed update and keeps previous as the build
+// before it (falling back to active when previous is unusable), so a later rollback
+// never selects the build that failed.
+func Restore(active, previous string) error {
+	root, err := InstallRoot()
+	if err != nil {
+		return err
+	}
+	return restoreInRoot(root, active, previous)
+}
+
+func restoreInRoot(root, active, previous string) error {
+	dir, err := versionDir(root, active)
+	if err != nil {
+		return err
+	}
+	if err = checkVersion(dir, active); err != nil {
+		return err
+	}
+	if prevDir, err := versionDir(root, previous); err != nil || checkVersion(prevDir, previous) != nil {
+		previous = active
+	}
+	var u updates
+	u.put(filepath.Join(root, activeFile), []byte(active+"\n"), 0o600)
+	u.put(filepath.Join(root, previousFile), []byte(previous+"\n"), 0o600)
+	return u.commit()
+}
+
 // Rollback swaps previous-version into active-version on Windows after verifying the target payload.
 func Rollback() (InstallResult, error) {
 	var res InstallResult

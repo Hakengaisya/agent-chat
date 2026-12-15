@@ -201,6 +201,22 @@ export const api = {
     await request<void>(`/api/v1/rooms/${encodeURIComponent(slug)}`, { method: "DELETE" });
   },
 
+  async getUpdates(): Promise<unknown> {
+    return request("/api/v1/updates", { cache: "no-store" });
+  },
+
+  async checkUpdates(): Promise<unknown> {
+    return request("/api/v1/updates/check", { method: "POST", cache: "no-store" });
+  },
+
+  async applyUpdate(buildId: string): Promise<unknown> {
+    return request("/api/v1/updates/apply", {
+      method: "POST",
+      cache: "no-store",
+      body: JSON.stringify({ build_id: buildId }),
+    });
+  },
+
   async listMembers(slug: string): Promise<{ room: Room; members: Member[]; typing?: import("../types/domain").TypingEvent[] }> {
     return request(`/api/v1/rooms/${encodeURIComponent(slug)}/members`);
   },
