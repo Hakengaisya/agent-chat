@@ -291,13 +291,14 @@ func (s QuestionStatus) Valid() bool {
 	}
 }
 
-// QuestionKind differentiates multiple-choice, approval confirmation, and open-ended questionnaires.
+// QuestionKind differentiates multiple-choice, priority ranking, approval confirmation, and open-ended questionnaires.
 type QuestionKind string
 
 const (
 	QuestionKindChoice   QuestionKind = "choice"
 	QuestionKindApproval QuestionKind = "approval"
 	QuestionKindOpen     QuestionKind = "open"
+	QuestionKindRanking  QuestionKind = "ranking"
 )
 
 // QuestionOptionTone supplies semantic check/cross/pending styling and Markdown badges for approval options.

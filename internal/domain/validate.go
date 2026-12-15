@@ -826,10 +826,10 @@ func stripRecommendedPrefix(label string) (string, bool) {
 func ValidateQuestionKind(raw QuestionKind) (QuestionKind, error) {
 	norm := QuestionKind(strings.ToLower(strings.TrimSpace(string(raw))))
 	switch norm {
-	case "", QuestionKindChoice, QuestionKindApproval, QuestionKindOpen:
+	case "", QuestionKindChoice, QuestionKindApproval, QuestionKindOpen, QuestionKindRanking:
 		return norm, nil
 	default:
-		return "", NewError(ErrInvalidArgument, "invalid question kind: "+string(raw), "Allowed values: choice, approval, open")
+		return "", NewError(ErrInvalidArgument, "invalid question kind: "+string(raw), "Allowed values: choice, approval, open, ranking")
 	}
 }
 
@@ -898,13 +898,20 @@ func DeriveQuestionKind(items []QuestionItem) QuestionKind {
 	}
 	allApproval := true
 	allOpen := true
+	allRanking := true
 	for _, it := range items {
+		if it.Kind != QuestionKindRanking {
+			allRanking = false
+		}
 		if it.Kind != QuestionKindApproval {
 			allApproval = false
 		}
 		if it.Kind != QuestionKindOpen && !(it.Kind != QuestionKindApproval && len(it.Options) == 0 && it.AllowCustom) {
 			allOpen = false
 		}
+	}
+	if allRanking {
+		return QuestionKindRanking
 	}
 	if allApproval {
 		return QuestionKindApproval
@@ -940,6 +947,9 @@ func ValidateQuestionSpec(title, description string, cardKind QuestionKind, rawI
 		if kErr != nil {
 			return "", "", "", nil, kErr
 		}
+		if (normCardKind == QuestionKindRanking && itemKind != "" && itemKind != QuestionKindRanking) || (normCardKind == QuestionKindApproval && itemKind == QuestionKindRanking) {
+			return "", "", "", nil, NewError(ErrInvalidArgument, "Use a separate ranking or mixed choice card.", "")
+		}
 		if itemKind == "" {
 			if normCardKind != "" {
 				itemKind = normCardKind
@@ -964,6 +974,9 @@ func ValidateQuestionSpec(title, description string, cardKind QuestionKind, rawI
 		}
 		if _, dup := seenQIDs[qid]; dup {
 			qid = fmt.Sprintf("q%d", i+1)
+			if _, collision := seenQIDs[qid]; collision {
+				return "", "", "", nil, NewError(ErrInvalidArgument, "Each question needs a distinct ID.", "")
+			}
 		}
 		seenQIDs[qid] = struct{}{}
 
@@ -977,6 +990,11 @@ func ValidateQuestionSpec(title, description string, cardKind QuestionKind, rawI
 		rawOpts := raw.Options
 		allowCustom := true
 		switch itemKind {
+		case QuestionKindRanking:
+			if len(rawOpts) < 2 || raw.MultiSelect || (raw.AllowCustom != nil && *raw.AllowCustom) {
+				return "", "", "", nil, NewError(ErrInvalidArgument, "Rank at least two fixed options. Omit multi_select and allow_custom.", "Use the answer note for comments.")
+			}
+			allowCustom = false
 		case QuestionKindApproval:
 			allowCustom = false
 			if len(rawOpts) == 0 {
@@ -1028,6 +1046,9 @@ func ValidateQuestionSpec(title, description string, cardKind QuestionKind, rawI
 				oid = fmt.Sprintf("opt_%d", j+1)
 			}
 			if _, dup := seenOptIDs[oid]; dup {
+				if itemKind == QuestionKindRanking {
+					return "", "", "", nil, NewError(ErrInvalidArgument, "Ranked options must have distinct IDs.", "")
+				}
 				oid = fmt.Sprintf("opt_%d", j+1)
 			}
 			seenOptIDs[oid] = struct{}{}
@@ -1069,10 +1090,19 @@ func ValidateQuestionAnswers(items []QuestionItem, rawAnswers []QuestionItemAnsw
 	if utf8.RuneCountInString(note) > 2000 {
 		return nil, "", NewError(ErrInvalidArgument, "answer note too long (max 2000 chars)", "")
 	}
+	ranked := make(map[string]bool)
+	for _, item := range items {
+		if item.Kind == QuestionKindRanking {
+			ranked[item.ID] = true
+		}
+	}
 	byQID := make(map[string]QuestionItemAnswer, len(rawAnswers))
 	for _, a := range rawAnswers {
 		qid := strings.TrimSpace(a.QuestionID)
 		if qid != "" {
+			if _, dup := byQID[qid]; dup && ranked[qid] {
+				return nil, "", NewError(ErrInvalidArgument, "Send a single ranking per question.", "")
+			}
 			byQID[qid] = a
 		}
 	}
@@ -1104,7 +1134,11 @@ func ValidateQuestionAnswers(items []QuestionItem, rawAnswers []QuestionItemAnsw
 			selIDs = append(selIDs, id)
 			selLabels = append(selLabels, opt.Label)
 		}
-		if !item.MultiSelect && len(selIDs) > 1 {
+		if item.Kind == QuestionKindRanking {
+			if len(selIDs) != len(item.Options) || len(submitted.SelectedOptionIDs) != len(item.Options) {
+				return nil, "", NewError(ErrInvalidArgument, "Rank each option exactly once, highest priority first.", "")
+			}
+		} else if !item.MultiSelect && len(selIDs) > 1 {
 			return nil, "", NewError(ErrInvalidArgument, fmt.Sprintf("question %q only allows a single option", item.ID), "")
 		}
 
@@ -1163,6 +1197,8 @@ func FormatQuestionMarkdown(humanMention, title, description string, items []Que
 	switch DeriveQuestionKind(items) {
 	case QuestionKindApproval:
 		headerTag = "**[审批确认] "
+	case QuestionKindRanking:
+		headerTag = "**[Priority order] "
 	case QuestionKindOpen:
 		headerTag = "**[开放问卷] "
 	}
@@ -1177,6 +1213,8 @@ func FormatQuestionMarkdown(humanMention, title, description string, items []Que
 		b.WriteString(fmt.Sprintf("\n\n%d. %s", i+1, item.Prompt))
 		if item.Kind == QuestionKindOpen || (item.Kind != QuestionKindApproval && len(item.Options) == 0) {
 			b.WriteString(" *(开放回答)*")
+		} else if item.Kind == QuestionKindRanking {
+			b.WriteString(" *(Rank all options, highest priority first)*")
 		} else if item.MultiSelect {
 			b.WriteString(" *(多选)*")
 		}
@@ -1213,6 +1251,9 @@ func FormatQuestionAnswerMarkdown(askerName, title string, items []QuestionItem,
 	if cardKind == QuestionKindApproval {
 		replyTag = "**[确认回复] "
 	}
+	if cardKind == QuestionKindRanking {
+		replyTag = "**[Priority order] "
+	}
 	b.WriteString(replyTag)
 	b.WriteString(title)
 	b.WriteString("**")
@@ -1226,6 +1267,10 @@ func FormatQuestionAnswerMarkdown(askerName, title string, items []QuestionItem,
 		ans := byQID[item.ID]
 		parts := make([]string, 0, len(ans.SelectedLabels)+1)
 		for idx, lbl := range ans.SelectedLabels {
+			if item.Kind == QuestionKindRanking {
+				parts = append(parts, fmt.Sprintf("**%d. %s**", idx+1, lbl))
+				continue
+			}
 			var tone QuestionOptionTone
 			if idx < len(ans.SelectedOptionIDs) {
 				if opt, ok := optByID[ans.SelectedOptionIDs[idx]]; ok {

@@ -1,0 +1,123 @@
+.rank-control,
+.rank-list,
+.rank-label,
+.rank-summary {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+
+.rank-control p,
+.rank-label small {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-tertiary);
+  margin: 0;
+}
+
+.rank-list {
+  list-style: none;
+  padding: 0;
+  margin: 3px 0 0;
+}
+
+.rank-list li {
+  display: grid;
+  grid-template-columns: 28px 24px minmax(0, 1fr) 32px 32px;
+  align-items: center;
+  gap: 4px;
+  min-height: 46px;
+  padding: 5px;
+  background: var(--room-surface);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 9px;
+}
+
+.rank-list li[data-target="true"] {
+  border-color: var(--signal-accent);
+  background: var(--signal-accent-soft);
+}
+
+.rank-label {
+  gap: 2px;
+  padding: 3px 4px;
+  overflow-wrap: anywhere;
+}
+
+.rank-label strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.rank-list button,
+.rank-position,
+.rank-handle {
+  display: grid;
+  place-items: center;
+}
+
+.rank-list button {
+  height: 32px;
+  color: var(--ink-primary);
+  border-radius: 6px;
+}
+
+.rank-list button:hover:not([aria-disabled="true"]) {
+  background: var(--signal-accent-soft);
+}
+
+.rank-list button:focus-visible {
+  outline: 2px solid var(--signal-accent);
+}
+
+.rank-list button[aria-disabled="true"] {
+  opacity: 0.35;
+  cursor: default;
+  background: none;
+}
+
+.rank-handle {
+  align-self: stretch;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  color: var(--ink-tertiary);
+}
+
+.rank-handle:active {
+  cursor: grabbing;
+}
+
+.rank-position {
+  height: 23px;
+  border-radius: 7px;
+  color: var(--signal-accent);
+  background: var(--signal-accent-soft);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.rank-summary ol {
+  margin: 4px 0 0;
+  padding-left: 23px;
+  list-style: decimal;
+}
+
+.rank-summary li {
+  padding: 3px 0 3px 3px;
+  overflow-wrap: anywhere;
+}
+
+.rank-summary li::marker {
+  font-weight: 650;
+  color: var(--signal-accent);
+}
+
+.rank-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}

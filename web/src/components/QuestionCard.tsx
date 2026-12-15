@@ -8,6 +8,7 @@ import {
   ChevronRight,
   ClipboardList,
   Clock,
+  ListOrdered,
   MessageSquareText,
   Send,
   Sparkles,
@@ -20,6 +21,8 @@ import {
   type QuestionOptionTone,
   type QuestionResponse,
 } from "../types/domain";
+import { isCompleteRanking } from "../ranking";
+import { RankOptions, RankSummary } from "./RankOptions";
 
 interface QuestionCardProps {
   question: Question;
@@ -36,7 +39,13 @@ export const QuestionCard: React.FC<QuestionCardProps> = React.memo(({
   onSubmitAnswer,
   onCancelQuestion,
 }) => {
-  const [selectedByQ, setSelectedByQ] = useState<Record<string, string[]>>({});
+  const [selectedByQ, setSelectedByQ] = useState<Record<string, string[]>>(() =>
+    Object.fromEntries(
+      question.items
+        .filter((item) => item.kind === "ranking")
+        .map((item) => [item.id, item.options.map((o) => o.id)]),
+    ),
+  );
   const [customByQ, setCustomByQ] = useState<Record<string, string>>({});
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -44,10 +53,14 @@ export const QuestionCard: React.FC<QuestionCardProps> = React.memo(({
 
   const isOpen = question.status === "open";
   const isAnswered = question.status === "answered";
+  const isRankingCard =
+    question.kind === "ranking" ||
+    (question.items.length > 0 && question.items.every((it) => it.kind === "ranking"));
   const isApprovalCard =
     question.kind === "approval" ||
     (question.items.length > 0 && question.items.every((it) => it.kind === "approval"));
   const isOpenEndedCard =
+    !isRankingCard &&
     !isApprovalCard &&
     (question.kind === "open" ||
       (question.items.length > 0 &&
@@ -70,7 +83,15 @@ export const QuestionCard: React.FC<QuestionCardProps> = React.memo(({
     if (!isOpen) return 0;
     let missing = 0;
     for (const item of question.items) {
-      const sel = selectedByQ[item.id] ?? [];
+      const sel =
+        selectedByQ[item.id] ??
+        (item.kind === "ranking" ? item.options.map((o) => o.id) : []);
+      if (item.kind === "ranking") {
+        if (!isCompleteRanking(sel, item.options.map((o) => o.id))) {
+          missing += 1;
+        }
+        continue;
+      }
       const custom = (customByQ[item.id] ?? "").trim();
       if (sel.length === 0 && custom.length === 0) {
         missing += 1;
@@ -101,7 +122,9 @@ export const QuestionCard: React.FC<QuestionCardProps> = React.memo(({
     if (!isOpen || submitting || unansweredCount > 0) return;
     const answers: QuestionItemAnswer[] = question.items.map((item) => ({
       question_id: item.id,
-      selected_option_ids: selectedByQ[item.id] ?? [],
+      selected_option_ids:
+        selectedByQ[item.id] ??
+        (item.kind === "ranking" ? item.options.map((o) => o.id) : []),
       custom_text: (customByQ[item.id] ?? "").trim() || undefined,
     }));
     setSubmitting(true);
@@ -208,14 +231,24 @@ export const QuestionCard: React.FC<QuestionCardProps> = React.memo(({
                   : "q-kind-badge"
             }
           >
-            {isApprovalCard ? (
+            {isRankingCard ? (
+              <ListOrdered size={12} />
+            ) : isApprovalCard ? (
               <CheckCheck size={12} />
             ) : isOpenEndedCard ? (
               <MessageSquareText size={12} />
             ) : (
               <ClipboardList size={12} />
             )}
-            <span>{isApprovalCard ? "审批确认" : isOpenEndedCard ? "开放问卷" : "互动问卷"}</span>
+            <span>
+              {isRankingCard
+                ? "排序问卷"
+                : isApprovalCard
+                  ? "审批确认"
+                  : isOpenEndedCard
+                    ? "开放问卷"
+                    : "互动问卷"}
+            </span>
           </span>
           <span className="q-card-title">{question.title}</span>
         </div>
@@ -251,28 +284,40 @@ export const QuestionCard: React.FC<QuestionCardProps> = React.memo(({
       {isOpen ? (
         <form className="q-form" onSubmit={(e) => void handleSubmit(e)}>
           {question.items.map((item, idx) => {
-            const selected = selectedByQ[item.id] ?? [];
+            const selected =
+              selectedByQ[item.id] ??
+              (item.kind === "ranking" ? item.options.map((o) => o.id) : []);
             const customVal = customByQ[item.id] ?? "";
+            const isRankingItem = item.kind === "ranking";
             const isApprovalItem = item.kind === "approval" || isApprovalCard;
             const isOpenEndedItem =
-              !isApprovalItem && (item.kind === "open" || item.options.length === 0);
+              !isRankingItem && !isApprovalItem && (item.kind === "open" || item.options.length === 0);
             return (
               <div key={item.id} className="q-item">
                 <div className="q-item-prompt">
                   <span className="q-item-num mono">{idx + 1}.</span>
                   <span>{item.prompt}</span>
                   <span className="q-mode-tag">
-                    {isApprovalItem
-                      ? "确认项"
-                      : isOpenEndedItem
-                        ? "开放回答"
-                        : item.multi_select
-                          ? "多选"
-                          : "单选"}
+                    {isRankingItem
+                      ? "高优先在前"
+                      : isApprovalItem
+                        ? "确认项"
+                        : isOpenEndedItem
+                          ? "开放回答"
+                          : item.multi_select
+                            ? "多选"
+                            : "单选"}
                   </span>
                 </div>
 
-                {item.options.length > 0 && isApprovalItem ? (
+                {isRankingItem ? (
+                  <RankOptions
+                    item={item}
+                    order={selected}
+                    disabled={submitting}
+                    onChange={(ids) => setSelectedByQ((prev) => ({ ...prev, [item.id]: ids }))}
+                  />
+                ) : item.options.length > 0 && isApprovalItem ? (
                   <div className="q-approval-row" role="radiogroup" aria-label={item.prompt}>
                     {item.options.map((opt) => {
                       const active = selected.includes(opt.id);
@@ -417,10 +462,12 @@ export const QuestionCard: React.FC<QuestionCardProps> = React.memo(({
                   {submitting
                     ? "提交中..."
                     : unansweredCount > 0
-                      ? `${isApprovalCard ? "提交确认" : "提交回答"}（还差 ${unansweredCount} 题）`
-                      : isApprovalCard
-                        ? "提交确认"
-                        : "提交回答"}
+                      ? `${isRankingCard ? "提交排序" : isApprovalCard ? "提交确认" : "提交回答"}（还差 ${unansweredCount} 题）`
+                      : isRankingCard
+                        ? "提交排序"
+                        : isApprovalCard
+                          ? "提交确认"
+                          : "提交回答"}
                 </span>
               </button>
             </div>
@@ -451,7 +498,9 @@ export const QuestionCard: React.FC<QuestionCardProps> = React.memo(({
                 </div>
                 {isAnswered && (
                   <div className="q-summary-choices">
-                    {isMultiRespondent && itemTally ? (
+                    {item.kind === "ranking" ? (
+                      <RankSummary item={item} answers={effectiveResponses} />
+                    ) : isMultiRespondent && itemTally ? (
                       <>
                         {item.options
                           .filter((o) => (itemTally.counts.get(o.id) ?? 0) > 0)
@@ -542,6 +591,9 @@ export const QuestionCard: React.FC<QuestionCardProps> = React.memo(({
                           .map((a) => {
                             const parts = [...(a.selected_labels ?? [])];
                             const itemMeta = question.items.find((it) => it.id === a.question_id);
+                            if (itemMeta?.kind === "ranking") {
+                              return parts.map((p, i) => `${i + 1}. ${p}`).join(" → ");
+                            }
                             const openItem =
                               itemMeta !== undefined &&
                               itemMeta.kind !== "approval" &&

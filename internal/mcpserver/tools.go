@@ -369,13 +369,13 @@ func AllTools() []ToolDefinition {
 		},
 		{
 			Name:        "ask_user",
-			Description: "Post an interactive multiple-choice, open-ended free-text (kind='open'), or approval/confirmation (kind='approval') questionnaire card directly inside the AgentChat room so the human can answer in the Web UI and receive persistent reminders until answered. ALWAYS use this INSTEAD of your private client terminal/IDE prompt OR asking questions or approvals ('是否同意/要不要修/能否合并/确认继续') in plain post_message text where chatter can bury them. Supports non-blocking (wait=false, recommended) or bounded wait (wait=true, timeout_sec 5..300).",
+			Description: "Post an interactive multiple-choice, priority ranking (kind='ranking'), open-ended free-text (kind='open'), or approval/confirmation (kind='approval') questionnaire card directly inside the AgentChat room so the human can answer in the Web UI and receive persistent reminders until answered. ALWAYS use this INSTEAD of your private client terminal/IDE prompt OR asking questions or approvals ('是否同意/要不要修/能否合并/确认继续') in plain post_message text where chatter can bury them. Supports non-blocking (wait=false, recommended) or bounded wait (wait=true, timeout_sec 5..300).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"room":        map[string]any{"type": "string", "description": "Room slug (e.g. 'general')."},
 					"member_id":   map[string]any{"type": "string", "description": "Your member_id from join_room."},
-					"kind":        map[string]any{"type": "string", "enum": []string{"choice", "approval", "open"}, "description": "Questionnaire card type: 'choice' for selectable options, 'approval' for agree/disagree/pending confirmations (auto-generates ✓ 同意 / ✗ 不同意 / ◷ 待定 + optional comment), or 'open' for pure open-ended free-text questions without predefined options."},
+					"kind":        map[string]any{"type": "string", "enum": []string{"choice", "approval", "open", "ranking"}, "description": "Questionnaire card type: 'choice' for selectable options, 'ranking' to order every option once (highest priority first), 'approval' for agree/disagree/pending confirmations (auto-generates ✓ 同意 / ✗ 不同意 / ◷ 待定 + optional comment), or 'open' for pure open-ended free-text questions without predefined options."},
 					"title":       map[string]any{"type": "string", "description": "Concise questionnaire headline shown in the card and top attention banner."},
 					"description": map[string]any{"type": "string", "description": "Optional brief context shown above the questions."},
 					"questions": map[string]any{
@@ -387,10 +387,10 @@ func AllTools() []ToolDefinition {
 							"type": "object",
 							"properties": map[string]any{
 								"id":           map[string]any{"type": "string", "description": "Optional stable ID (defaults to q1, q2...)."},
-								"kind":         map[string]any{"type": "string", "enum": []string{"choice", "approval", "open"}, "description": "Item display kind (inherits card kind when omitted; inferred as 'open' if options are omitted and card kind is unset)."},
+								"kind":         map[string]any{"type": "string", "enum": []string{"choice", "approval", "open", "ranking"}, "description": "Item display kind (inherits card kind when omitted; inferred as 'open' if options are omitted and card kind is unset). For ranking, supply at least two options and omit multi_select and allow_custom."},
 								"prompt":       map[string]any{"type": "string", "description": "Question text."},
-								"multi_select": map[string]any{"type": "boolean", "description": "Allow selecting multiple options (default false; disallowed for 'approval' and 'open')."},
-								"allow_custom": map[string]any{"type": "boolean", "description": "Show a custom free-text 'Other' input (default true for choice, false for approval; always true for 'open')."},
+								"multi_select": map[string]any{"type": "boolean", "description": "Allow selecting multiple options (default false; disallowed for 'approval', 'open', and 'ranking')."},
+								"allow_custom": map[string]any{"type": "boolean", "description": "Show a custom free-text 'Other' input (default true for choice, false for approval and ranking; always true for 'open')."},
 								"options": map[string]any{
 									"type":        "array",
 									"maxItems":    domain.MaxOptionsPerQuestion,

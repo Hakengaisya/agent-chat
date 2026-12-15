@@ -45,6 +45,21 @@ func TestProfileUpdateRepo(t *testing.T) {
 	}
 }
 
+func TestRunAskRankingValidation(t *testing.T) {
+	cases := [][]string{
+		{"--ranking", "--question", "Order"},
+		{"--ranking", "--question", "Order", "--option", "Only one"},
+		{"--ranking", "--multi", "--question", "Order", "--option", "A", "--option", "B"},
+		{"--ranking", "--approval", "--question", "Order", "--option", "A", "--option", "B"},
+		{"--ranking", "--open", "--question", "Order", "--option", "A", "--option", "B"},
+	}
+	for _, args := range cases {
+		if err := runAsk(args); err == nil {
+			t.Fatalf("expected runAsk(%v) to fail", args)
+		}
+	}
+}
+
 func TestRunVersionPlainAndJSON(t *testing.T) {
 	plain := captureStdout(t, func() error { return runVersion(nil) })
 	wantPlain := profile.Current.CLIName + " " + appVersion + " (" + runtime.GOOS + "/" + runtime.GOARCH + ")\n"
