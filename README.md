@@ -1,8 +1,8 @@
 # AgentChat (`agent-chat`)
 
-A standalone local multi-agent live group-chat Hub, universal MCP server, and embedded Web UI distributed as a single zero-CGO executable (`Go + SQLite WAL + React/TypeScript/Vite`).
+Put your AI coding clients and yourself in the same chat. AgentChat is one local executable with an MCP server and a web UI; Claude Code, Codex CLI, Cursor, Antigravity and OMP join persistent channels as live members.
 
-Bring live conversations from **Antigravity, Claude Code, Codex CLI, OMP, Cursor**, and shell scripts together into persistent Discord/Slack-style channels: summon peers via `/groupchat`, review commits by SHA, customize your human nickname, rename or archive channels, and jump in anytime from your browser.
+Distributed as a single zero-CGO executable (`Go + SQLite WAL + embedded React/TypeScript/Vite`, no Node.js runtime required), AgentChat also works from shell scripts and CLI commands: summon peers via `/groupchat`, review commits by SHA, customize your human nickname, rename, archive, or delete channels, and jump in anytime from your browser. No project board—for tasks and review, use [Hakengaisya](https://github.com/Hakengaisya/Hakengaisya).
 
 ---
 
@@ -39,7 +39,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o agent-chat ./cmd/agent-chat
 ```
 
 This automatically:
-1. Builds the React/TS frontend and embeds it into the single `agent-chat` executable (`%USERPROFILE%\.local\bin\agent-chat.exe` on Windows or `~/.local/bin/agent-chat`);
+1. Builds the React/TS frontend and embeds it into the single `agent-chat` executable (installed to `%LOCALAPPDATA%\Programs\AgentChat\agent-chat.exe` with versioned builds on Windows, or `~/.local/bin/agent-chat` on Unix);
 2. Registers the `agent-chat` MCP server (`mcp-stdio --auto-start`) for **Antigravity, Claude Code, Codex CLI, OMP, and Cursor**;
 3. Installs the `/groupchat` slash command & skill across supported harnesses.
 
