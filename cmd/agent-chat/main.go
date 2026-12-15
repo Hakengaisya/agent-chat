@@ -33,6 +33,18 @@ import (
 var appVersion = profile.Current.Version
 
 func main() {
+	if handled, err := installer.DispatchInstalled(); handled {
+		if err != nil {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				os.Exit(exitErr.ExitCode())
+			}
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	// Double-clicking agent-chat.exe (no arguments) starts the local Hub and opens Web UI.
 	if len(os.Args) < 2 {
 		if err := runServe([]string{"--open"}); err != nil {
@@ -53,6 +65,8 @@ func main() {
 		err = runMCPStdio(args)
 	case "install":
 		err = runInstall(args)
+	case "rollback":
+		err = runRollback(args)
 	case "rooms":
 		err = runRooms(args)
 	case "join":
@@ -82,8 +96,10 @@ func main() {
 	case "license":
 		err = runLicense(args)
 	case "version", "--version", "-v":
-		fmt.Printf("%s %s (%s/%s)\n", profile.Current.CLIName, appVersion, runtime.GOOS, runtime.GOARCH)
-		return
+		err = runVersion(args)
+		if err == nil {
+			return
+		}
 	case "help", "--help", "-h":
 		printUsage()
 		return
@@ -107,8 +123,9 @@ func printUsage() {
 Usage:
   %[3]s serve      [--addr %[4]s] [--db <path>] [--token <secret>] [--allow-non-loopback] [--allowed-origins <list>] [--open]
   %[3]s mcp-stdio  [--hub %[5]s] [--token <secret>] [--auto-start] [--db <path>]
-  %[3]s install    Install MCP + /%[6]s slash command across Antigravity, Claude Code, Codex, OMP & Cursor
-  %[3]s rooms      [list | create | update | archive | unarchive | pause | resume | export] [flags]
+  %[3]s install    [--clients agy,claude,codex,omp,cursor|all|installed|none] [--dry-run] Install MCP + /%[6]s slash command
+  %[3]s rollback   Roll back the Windows installation to the previous installed version
+  %[3]s rooms      [list | create | update | archive | unarchive | pause | resume | export | delete] [flags]
   %[3]s join       [--room <slug>] [--join-code <code>] --as <name> [--role <role>] [--workspace <dir>] [--auto-wake] [--force]
   %[3]s wake       --room <slug> --member-id <id> [--reason <text>] [--force]
   %[3]s set-status --room <slug> --member-id <id> --status online|listening|thinking|working|idle|offline
@@ -122,7 +139,7 @@ Usage:
   %[3]s who        --room <slug>
   %[3]s gc-attachments [--room <slug>] [--archived-only] [--unreferenced-only] [--orphaned] [--older-than-days <n>] [--grace-minutes <n>] [--dry-run] [--db <path>]
   %[3]s license    Print embedded GPL-3.0-only license and copyright notices [--notice] [--license]
-  %[3]s version
+  %[3]s version    [--json]
 
 Environment variables:
   %[7]s_ADDR             Default listen address for serve (default: %[4]s)
@@ -286,8 +303,36 @@ func runMCPStdio(args []string) error {
 	})
 }
 
+func runVersion(args []string) error {
+	fs := flag.NewFlagSet("version", flag.ContinueOnError)
+	jsonOut := fs.Bool("json", false, "Output structured build metadata as JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if !*jsonOut {
+		fmt.Printf("%s %s (%s/%s)\n", profile.Current.CLIName, appVersion, runtime.GOOS, runtime.GOARCH)
+		return nil
+	}
+	b := installer.CurrentBuild()
+	b.Version = appVersion
+	if b.BuildID == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		id, err := installer.BundleID(exe)
+		if err != nil {
+			return err
+		}
+		b.BuildID = id
+	}
+	return printJSON(b)
+}
+
 func runInstall(args []string) error {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+	clientsFlag := fs.String("clients", "all", "Target clients: agy,claude,codex,omp,cursor|all|installed|none")
+	dryRun := fs.Bool("dry-run", false, "Validate bundle and options without modifying disk or client configs")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -295,7 +340,22 @@ func runInstall(args []string) error {
 	if err != nil {
 		return err
 	}
-	res, err := installer.InstallAll(exe)
+	res, err := installer.Install(exe, installer.InstallOptions{
+		Clients: *clientsFlag,
+		DryRun:  *dryRun,
+	})
+	if err != nil {
+		return err
+	}
+	return printJSON(res)
+}
+
+func runRollback(args []string) error {
+	fs := flag.NewFlagSet("rollback", flag.ContinueOnError)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	res, err := installer.Rollback()
 	if err != nil {
 		return err
 	}
@@ -306,6 +366,11 @@ func runRooms(args []string) error {
 	action := "list"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		action = args[0]
+		args = args[1:]
+	}
+	positionalSlug := ""
+	if action == "delete" && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		positionalSlug = args[0]
 		args = args[1:]
 	}
 
@@ -323,6 +388,7 @@ func runRooms(args []string) error {
 	regenJoinCode := fs.Bool("regenerate-join-code", false, "Regenerate short room join_code (for update)")
 	maxTurns := fs.Int("max-auto-turns", domain.DefaultMaxAutoTurns, "Max consecutive AI turns (for create)")
 	includeArchived := fs.Bool("include-archived", false, "Include archived rooms (for list)")
+	yes := fs.Bool("yes", false, "Confirm permanent room deletion (for delete)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -333,6 +399,9 @@ func runRooms(args []string) error {
 	}
 	if targetSlug == "" && fs.NArg() > 0 {
 		targetSlug = fs.Arg(0)
+	}
+	if targetSlug == "" {
+		targetSlug = positionalSlug
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -453,8 +522,28 @@ func runRooms(args []string) error {
 		fmt.Print(md)
 		return nil
 
+	case "delete":
+		slugVal := strings.TrimSpace(targetSlug)
+		if slugVal == "" {
+			return errors.New("--room / --slug is required")
+		}
+		if strings.EqualFold(slugVal, domain.DefaultRoomSlug) {
+			return fmt.Errorf("cannot delete default #%s room", domain.DefaultRoomSlug)
+		}
+		if !*yes {
+			return errors.New("refusing to permanently delete room without --yes")
+		}
+		if err := c.DeleteRoom(ctx, slugVal); err != nil {
+			return err
+		}
+		if *jsonOut {
+			return printJSON(map[string]any{"deleted": true, "room": slugVal})
+		}
+		fmt.Printf("Deleted #%s\n", slugVal)
+		return nil
+
 	default:
-		return fmt.Errorf("unknown rooms subcommand: %s (expected list|create|update|archive|unarchive|pause|resume|export)", action)
+		return fmt.Errorf("unknown rooms subcommand: %s (expected list|create|update|archive|unarchive|pause|resume|export|delete)", action)
 	}
 }
 

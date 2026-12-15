@@ -1,5 +1,6 @@
 param(
-    [switch]$Install
+    [switch]$Install,
+    [switch]$Package
 )
 
 $ErrorActionPreference = "Stop"
@@ -29,6 +30,12 @@ try {
     if ($Install) {
         Write-Host "==> Installing binary, MCP servers, and /groupchat across harnesses..." -ForegroundColor Cyan
         & $outExe install
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    if ($Package) {
+        Write-Host "==> Packaging Windows release artifacts..." -ForegroundColor Cyan
+        & (Join-Path $Root "scripts\package-release.ps1") -AllowDirty -SkipWebBuild
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 } finally {
     Pop-Location

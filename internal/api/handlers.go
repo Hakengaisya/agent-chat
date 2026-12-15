@@ -13,6 +13,7 @@ import (
 	agentchat "github.com/agent-chat/agent-chat"
 	"github.com/agent-chat/agent-chat/internal/domain"
 	"github.com/agent-chat/agent-chat/internal/hub"
+	"github.com/agent-chat/agent-chat/internal/installer"
 	"github.com/agent-chat/agent-chat/internal/profile"
 )
 
@@ -85,10 +86,13 @@ func decodeJSON(r *http.Request, dst any) error {
 
 func (h *Handlers) Healthz(w http.ResponseWriter, r *http.Request) {
 	exe, _ := os.Executable()
+	b := installer.CurrentBuild()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":         "ok",
 		"service":        profile.Current.ServiceName,
 		"version":        h.meta.Version,
+		"build_id":       b.BuildID,
+		"commit":         b.Commit,
 		"pid":            os.Getpid(),
 		"addr":           h.meta.Addr,
 		"executable":     exe,
@@ -98,6 +102,7 @@ func (h *Handlers) Healthz(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handlers) Meta(w http.ResponseWriter, r *http.Request) {
 	exe, _ := os.Executable()
+	b := installer.CurrentBuild()
 	baseURL := "http://" + r.Host
 	if r.Host == "" {
 		baseURL = "http://" + h.meta.Addr
@@ -110,6 +115,8 @@ func (h *Handlers) Meta(w http.ResponseWriter, r *http.Request) {
 		"skill_name":     profile.Current.SkillName,
 		"token_env_var":  profile.Current.TokenEnvVar(),
 		"version":        h.meta.Version,
+		"build_id":       b.BuildID,
+		"commit":         b.Commit,
 		"addr":           h.meta.Addr,
 		"base_url":       baseURL,
 		"mcp_http_url":   baseURL + "/mcp",

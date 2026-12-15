@@ -1,0 +1,122 @@
+name: Release
+# Publishes an update for installed Windows copies. Run manually for an approved commit on main.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit on main to release
+        required: true
+        default: main
+      keep:
+        description: Keep the latest five published builds or skip cleanup
+        type: choice
+        options: ['5', '0']
+        required: true
+        default: '5'
+permissions:
+  contents: write
+concurrency: release
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+      - name: Validate release settings
+        env:
+          KEEP: ${{ inputs.keep }}
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          [[ "$KEEP" == 5 || "$KEEP" == 0 ]] || { echo "Invalid retention selection" >&2; exit 1; }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Build and verify Web UI
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          shopt -s nullglob
+          scripts=(scripts/verify-*.ts)
+          [[ ${#scripts[@]} -gt 0 ]] || { echo "No verify-*.ts scripts found" >&2; exit 1; }
+          for script in "${scripts[@]}"; do
+            echo "==> node $script"
+            node "$script"
+          done
+      - name: Run Go tests
+        env:
+          CGO_ENABLED: '0'
+        run: go test -count=1 ./...
+      - name: Package Windows release
+        run: pwsh -NoProfile -File scripts/package-release.ps1 -OutDir dist -SkipWebBuild
+      - name: Ensure working tree is clean
+        run: git diff --exit-code
+      - name: Publish
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          stamp=$(git show -s --format=%cd --date=format:%Y%m%d-%H%M%S HEAD)
+          tag="build-${stamp}-${sha:0:7}"
+          previous=$(git tag --list 'build-*' --merged HEAD --sort=-creatordate | sed -n '1p')
+          {
+            echo "Commit ${sha:0:7} on main."
+            echo
+            if [ -n "$previous" ]; then git log --format='- %s' "$previous..HEAD"; else git log -1 --format='- %s'; fi
+          } > notes.md
+          gh release create "$tag" \
+            dist/release/AgentChat-Setup.exe \
+            dist/release/agent-chat-windows-x64.zip \
+            dist/release/manifest.json \
+            --target "$sha" \
+            --title "AgentChat ${stamp} ${sha:0:7}" \
+            --notes-file notes.md \
+            --latest
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Keep the newest builds
+        if: inputs.keep == '5'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED_TAG: ${{ steps.publish.outputs.tag }}
+        run: |
+          for delay in 0 5 15; do
+            sleep "$delay"
+            if gh release list --limit 200 --exclude-drafts --exclude-pre-releases --json tagName,publishedAt,isLatest > builds.json &&
+               node -e '
+                 const fs = require("node:fs");
+                 const [file, published] = process.argv.slice(1);
+                 const buildTag = /^build-\d{8}-\d{6}-[0-9a-f]{7}$/;
+                 const releases = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+                 if (!buildTag.test(published) || !Array.isArray(releases)) process.exit(1);
+                 const builds = releases.filter((item) => typeof item?.tagName === "string" && buildTag.test(item.tagName));
+                 const tags = new Set(builds.map((item) => item.tagName));
+                 if (
+                   tags.size !== builds.length ||
+                   !tags.has(published) ||
+                   builds.some((item) => !Number.isFinite(Date.parse(item.publishedAt)) || item.isLatest !== (item.tagName === published))
+                 ) process.exit(1);
+                 const previous = builds
+                   .filter((item) => item.tagName !== published)
+                   .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
+                 for (const item of previous.slice(4)) process.stdout.write(item.tagName + "\n");
+               ' builds.json "$PUBLISHED_TAG" > retired.txt; then
+              while IFS= read -r tag; do
+                [ -n "$tag" ] && gh release delete "$tag" --cleanup-tag --yes
+              done < retired.txt
+              exit 0
+            fi
+          done
+          echo "::warning::Could not verify the release index. Publication succeeded, cleanup skipped."

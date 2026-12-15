@@ -121,12 +121,25 @@ func (b *EventBroker) UnsubscribeStream(id uint64) {
 	b.streamMu.Unlock()
 }
 
+func isReplayBarrierEvent(evType string) bool {
+	switch evType {
+	case "room.deleted", "message.updated", "member.removed":
+		return true
+	default:
+		return false
+	}
+}
+
 func (b *EventBroker) publishToStream(ev domain.WSEvent) domain.WSEvent {
 	b.streamMu.Lock()
 	b.nextEventSeq++
 	ev.Seq = b.nextEventSeq
 
-	if len(b.ring) > 0 {
+	if isReplayBarrierEvent(ev.Type) {
+		clear(b.ring)
+		b.ringHead = 0
+		b.ringCount = 0
+	} else if len(b.ring) > 0 {
 		b.ring[b.ringHead] = ev
 		b.ringHead = (b.ringHead + 1) % len(b.ring)
 		if b.ringCount < len(b.ring) {

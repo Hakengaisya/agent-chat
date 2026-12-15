@@ -2,24 +2,36 @@ package installer
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/agent-chat/agent-chat/internal/profile"
 )
 
+// InstallOptions configures which clients are registered and whether disk changes are skipped.
+type InstallOptions struct {
+	Clients string
+	DryRun  bool
+}
+
 type InstallResult struct {
 	BinaryPath string   `json:"binary_path"`
+	VersionID  string   `json:"version_id,omitempty"`
+	DryRun     bool     `json:"dry_run,omitempty"`
 	Configured []string `json:"configured"`
 	Commands   []string `json:"commands"`
 	Warnings   []string `json:"warnings,omitempty"`
 }
+
+var supportedClients = []string{"agy", "claude", "codex", "omp", "cursor"}
 
 const groupchatBody = `# /groupchat — Open or Join an AgentChat Live Group Discussion
 
@@ -129,16 +141,11 @@ argument-hint: "[room-slug] [topic or agents to invite]"
 }
 
 func EnsureBinaryInstalled(currentExe string) (string, error) {
-	home, err := os.UserHomeDir()
+	targetDir, err := InstallRoot()
 	if err != nil {
 		return currentExe, err
 	}
-	binName := profile.Current.CLIName
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	targetDir := filepath.Join(home, ".local", "bin")
-	targetPath := filepath.Join(targetDir, binName)
+	targetPath := filepath.Join(targetDir, programName())
 
 	absCur, _ := filepath.Abs(currentExe)
 	absTarget, _ := filepath.Abs(targetPath)
@@ -238,151 +245,386 @@ func runCLI(name string, args ...string) error {
 	return nil
 }
 
-// InstallAll installs the CLI binary to ~/.local/bin, registers the MCP server
-// across Antigravity, Claude Code, Codex CLI, OMP, and Cursor, and installs the slash
-// command/skill across each detected harness.
-func InstallAll(currentExe string) (InstallResult, error) {
+func codexDir(home string) (string, error) {
+	if dir := os.Getenv("CODEX_HOME"); dir != "" {
+		if !filepath.IsAbs(dir) {
+			return "", errors.New("CODEX_HOME must be absolute")
+		}
+		return dir, nil
+	}
+	return filepath.Join(home, ".codex"), nil
+}
+
+func clientConfigPath(home, name string) (string, error) {
+	switch name {
+	case "agy":
+		return filepath.Join(home, ".gemini", "config", "mcp_config.json"), nil
+	case "claude":
+		return filepath.Join(home, ".claude.json"), nil
+	case "codex":
+		dir, err := codexDir(home)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(dir, "config.toml"), nil
+	case "omp":
+		return filepath.Join(home, ".omp", "agent", "mcp.json"), nil
+	case "cursor":
+		return filepath.Join(home, ".cursor", "mcp.json"), nil
+	default:
+		return "", fmt.Errorf("unknown client %q", name)
+	}
+}
+
+func stripTOMLComment(line string) string {
+	var quote byte
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' && quote == '"' {
+				escaped = true
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			quote = ch
+			continue
+		}
+		if ch == '#' {
+			return line[:i]
+		}
+	}
+	return line
+}
+
+func unquoteTOMLKey(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
+		return s[1 : len(s)-1]
+	}
+	return s
+}
+
+func codexHasServer(raw []byte, service string) bool {
+	inMCPServers := false
+	for _, rawLine := range strings.Split(string(raw), "\n") {
+		line := strings.TrimSpace(stripTOMLComment(rawLine))
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			header := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "["), "]"))
+			if strings.HasPrefix(header, "[") && strings.HasSuffix(header, "]") {
+				header = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(header, "["), "]"))
+			}
+			inMCPServers = header == "mcp_servers"
+			if rest, ok := strings.CutPrefix(header, "mcp_servers."); ok {
+				first := rest
+				if i := strings.IndexByte(rest, '.'); i >= 0 {
+					first = rest[:i]
+				}
+				if unquoteTOMLKey(first) == service {
+					return true
+				}
+			}
+			continue
+		}
+		if inMCPServers {
+			if key, _, ok := strings.Cut(line, "="); ok {
+				k := strings.TrimSpace(key)
+				if i := strings.IndexByte(k, '.'); i >= 0 {
+					k = k[:i]
+				}
+				if unquoteTOMLKey(k) == service {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func isClientRegistered(home, name string) (bool, error) {
+	cfg, err := clientConfigPath(home, name)
+	if err != nil {
+		return false, err
+	}
+	raw, err := os.ReadFile(cfg)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if name == "codex" {
+		return codexHasServer(raw, profile.Current.ServiceName), nil
+	}
+	var doc struct {
+		Servers map[string]json.RawMessage `json:"mcpServers"`
+	}
+	if json.Unmarshal(raw, &doc) != nil || doc.Servers == nil {
+		return false, nil
+	}
+	_, ok := doc.Servers[profile.Current.ServiceName]
+	return ok, nil
+}
+
+func parseClients(home, selection string) ([]string, bool, error) {
+	trimmed := strings.TrimSpace(selection)
+	if trimmed == "" || trimmed == "all" {
+		return slices.Clone(supportedClients), false, nil
+	}
+	if trimmed == "none" {
+		return []string{}, false, nil
+	}
+	if trimmed == "installed" {
+		var found []string
+		for _, name := range supportedClients {
+			ok, err := isClientRegistered(home, name)
+			if err != nil {
+				return nil, false, err
+			}
+			if ok {
+				found = append(found, name)
+			}
+		}
+		return found, false, nil
+	}
+	var chosen []string
+	for _, part := range strings.Split(trimmed, ",") {
+		name := strings.ToLower(strings.TrimSpace(part))
+		if !slices.Contains(supportedClients, name) {
+			return nil, false, fmt.Errorf("unknown client %q: choose agy, claude, codex, omp, cursor, all, installed, or none", name)
+		}
+		if !slices.Contains(chosen, name) {
+			chosen = append(chosen, name)
+		}
+	}
+	return chosen, true, nil
+}
+
+// Install validates and installs the binary (versioned layout on Windows, ~/.local/bin on Unix)
+// and configures MCP + /groupchat command/skill for the selected clients.
+func Install(currentExe string, opts InstallOptions) (InstallResult, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return InstallResult{}, err
 	}
+	root, err := InstallRoot()
+	if err != nil {
+		return InstallResult{}, err
+	}
+	return installWithPaths(home, root, currentExe, opts)
+}
 
-	binPath, err := EnsureBinaryInstalled(currentExe)
+func installWithPaths(home, root, currentExe string, opts InstallOptions) (InstallResult, error) {
+	chosen, explicit, err := parseClients(home, opts.Clients)
+	if err != nil {
+		return InstallResult{}, err
+	}
+	absCur, err := filepath.Abs(currentExe)
+	if err != nil {
+		return InstallResult{}, err
+	}
+	id, err := BundleID(absCur)
 	if err != nil {
 		return InstallResult{}, err
 	}
 
-	res := InstallResult{
-		BinaryPath: binPath,
+	launcherPath := filepath.Join(root, programName())
+	if opts.DryRun {
+		return InstallResult{
+			BinaryPath: launcherPath,
+			VersionID:  id,
+			DryRun:     true,
+			Configured: chosen,
+		}, nil
 	}
 
+	res := InstallResult{
+		VersionID: id,
+	}
+	var installedPath string
+	if runtime.GOOS == "windows" {
+		stagedID, err := stageVersion(root, absCur)
+		if err != nil {
+			return InstallResult{}, err
+		}
+		res.VersionID = stagedID
+		var launcher updates
+		if err := ensureLauncher(root, absCur, launcherPath, &launcher); err != nil {
+			return InstallResult{}, err
+		}
+		launcher.activate(root, stagedID)
+		if err := launcher.commit(); err != nil {
+			return InstallResult{}, fmt.Errorf("installation failed: %w", err)
+		}
+		installedPath = filepath.Join(root, "versions", stagedID, programName())
+		res.BinaryPath = stableEntry(installedPath, root)
+		if warn := updateLegacyBin(home, absCur, res.BinaryPath); warn != "" {
+			res.Warnings = append(res.Warnings, warn)
+		}
+	} else {
+		installedPath, err = EnsureBinaryInstalled(absCur)
+		if err != nil {
+			return InstallResult{}, err
+		}
+		res.BinaryPath = stableEntry(installedPath, root)
+	}
+
+	binPath := res.BinaryPath
 	serviceName := profile.Current.ServiceName
 	skillName := profile.Current.SkillName
 	stdioArgs := []string{"mcp-stdio", "--auto-start"}
 
-	// 1. Antigravity (agy CLI + ~/.gemini/config/mcp_config.json + skill)
-	if _, err := exec.LookPath("agy"); err == nil {
-		for _, legacy := range profile.Current.LegacyServiceNames {
-			if legacy != "" && legacy != serviceName {
-				_ = runCLI("agy", "mcp", "remove", legacy)
+	for _, name := range chosen {
+		switch name {
+		case "agy":
+			if _, err := exec.LookPath("agy"); err == nil {
+				for _, legacy := range profile.Current.LegacyServiceNames {
+					if legacy != "" && legacy != serviceName {
+						_ = runCLI("agy", "mcp", "remove", legacy)
+					}
+				}
+				if err := runCLI("agy", "mcp", "add", serviceName, "--", binPath, "mcp-stdio", "--auto-start"); err == nil {
+					res.Configured = append(res.Configured, "Antigravity (agy mcp)")
+				} else {
+					res.Warnings = append(res.Warnings, err.Error())
+				}
+			} else {
+				p := filepath.Join(home, ".gemini", "config", "mcp_config.json")
+				if err := mergeMCPJSON(p, serviceName, map[string]any{"command": binPath, "args": stdioArgs}); err == nil {
+					res.Configured = append(res.Configured, "Antigravity ("+p+")")
+				} else {
+					res.Warnings = append(res.Warnings, err.Error())
+				}
 			}
-		}
-		if err := runCLI("agy", "mcp", "add", serviceName, "--", binPath, "mcp-stdio", "--auto-start"); err == nil {
-			res.Configured = append(res.Configured, "Antigravity (agy mcp)")
-		} else {
-			res.Warnings = append(res.Warnings, err.Error())
-		}
-	} else {
-		p := filepath.Join(home, ".gemini", "config", "mcp_config.json")
-		if err := mergeMCPJSON(p, serviceName, map[string]any{"command": binPath, "args": stdioArgs}); err == nil {
-			res.Configured = append(res.Configured, "Antigravity ("+p+")")
-		} else {
-			res.Warnings = append(res.Warnings, err.Error())
-		}
-	}
-	agySkill := filepath.Join(home, ".gemini", "config", "skills", skillName, "SKILL.md")
-	if err := writeTextFile(agySkill, groupchatSkillDoc(false)); err == nil {
-		res.Commands = append(res.Commands, agySkill)
-	}
-
-	// 2. Claude Code (~/.claude.json user scope + ~/.claude/commands/<skill>.md + skill)
-	if _, err := exec.LookPath("claude"); err == nil {
-		for _, legacy := range profile.Current.LegacyServiceNames {
-			if legacy != "" && legacy != serviceName {
-				_ = runCLI("claude", "mcp", "remove", "-s", "user", legacy)
+			agySkill := filepath.Join(home, ".gemini", "config", "skills", skillName, "SKILL.md")
+			if err := writeTextFile(agySkill, groupchatSkillDoc(false)); err == nil {
+				res.Commands = append(res.Commands, agySkill)
 			}
-		}
-		_ = runCLI("claude", "mcp", "remove", "-s", "user", serviceName)
-		if err := runCLI("claude", "mcp", "add", "-s", "user", serviceName, "--", binPath, "mcp-stdio", "--auto-start"); err == nil {
-			res.Configured = append(res.Configured, "Claude Code (user scope)")
-		} else {
-			res.Warnings = append(res.Warnings, err.Error())
-		}
-	} else {
-		p := filepath.Join(home, ".claude.json")
-		if err := mergeMCPJSON(p, serviceName, map[string]any{"command": binPath, "args": stdioArgs}); err == nil {
-			res.Configured = append(res.Configured, "Claude Code ("+p+")")
-		} else {
-			res.Warnings = append(res.Warnings, err.Error())
-		}
-	}
-	claudeCmd := filepath.Join(home, ".claude", "commands", skillName+".md")
-	claudeSkill := filepath.Join(home, ".claude", "skills", skillName, "SKILL.md")
-	if err := writeTextFile(claudeCmd, groupchatCommandDoc()); err == nil {
-		res.Commands = append(res.Commands, claudeCmd)
-	}
-	if err := writeTextFile(claudeSkill, groupchatSkillDoc(false)); err == nil {
-		res.Commands = append(res.Commands, claudeSkill)
-	}
 
-	// 3. Codex CLI (~/.codex/config.toml + ~/.codex/prompts/<skill>.md + skill)
-	if _, err := exec.LookPath("codex"); err == nil {
-		for _, legacy := range profile.Current.LegacyServiceNames {
-			if legacy != "" && legacy != serviceName {
-				_ = runCLI("codex", "mcp", "remove", legacy)
+		case "claude":
+			if _, err := exec.LookPath("claude"); err == nil {
+				for _, legacy := range profile.Current.LegacyServiceNames {
+					if legacy != "" && legacy != serviceName {
+						_ = runCLI("claude", "mcp", "remove", "-s", "user", legacy)
+					}
+				}
+				_ = runCLI("claude", "mcp", "remove", "-s", "user", serviceName)
+				if err := runCLI("claude", "mcp", "add", "-s", "user", serviceName, "--", binPath, "mcp-stdio", "--auto-start"); err == nil {
+					res.Configured = append(res.Configured, "Claude Code (user scope)")
+				} else {
+					res.Warnings = append(res.Warnings, err.Error())
+				}
+			} else {
+				p := filepath.Join(home, ".claude.json")
+				if err := mergeMCPJSON(p, serviceName, map[string]any{"command": binPath, "args": stdioArgs}); err == nil {
+					res.Configured = append(res.Configured, "Claude Code ("+p+")")
+				} else {
+					res.Warnings = append(res.Warnings, err.Error())
+				}
 			}
-		}
-		_ = runCLI("codex", "mcp", "remove", serviceName)
-		if err := runCLI("codex", "mcp", "add", serviceName, "--", binPath, "mcp-stdio", "--auto-start"); err == nil {
-			res.Configured = append(res.Configured, "Codex CLI (~/.codex/config.toml)")
-		} else {
-			res.Warnings = append(res.Warnings, err.Error())
-		}
-	} else {
-		res.Warnings = append(res.Warnings, "codex CLI not found on PATH; skipped ~/.codex/config.toml")
-	}
-	codexPrompt := filepath.Join(home, ".codex", "prompts", skillName+".md")
-	codexSkill := filepath.Join(home, ".codex", "skills", skillName, "SKILL.md")
-	if err := writeTextFile(codexPrompt, groupchatCommandDoc()); err == nil {
-		res.Commands = append(res.Commands, codexPrompt)
-	}
-	if err := writeTextFile(codexSkill, groupchatSkillDoc(false)); err == nil {
-		res.Commands = append(res.Commands, codexSkill)
-	}
+			claudeCmd := filepath.Join(home, ".claude", "commands", skillName+".md")
+			claudeSkill := filepath.Join(home, ".claude", "skills", skillName, "SKILL.md")
+			if err := writeTextFile(claudeCmd, groupchatCommandDoc()); err == nil {
+				res.Commands = append(res.Commands, claudeCmd)
+			}
+			if err := writeTextFile(claudeSkill, groupchatSkillDoc(false)); err == nil {
+				res.Commands = append(res.Commands, claudeSkill)
+			}
 
-	// 4. OMP (~/.omp/agent/mcp.json + commands + skills + ~/.agents/commands + skills)
-	ompMCP := filepath.Join(home, ".omp", "agent", "mcp.json")
-	if err := mergeMCPJSON(ompMCP, serviceName, map[string]any{
-		"command": binPath,
-		"args":    stdioArgs,
-		"timeout": 10000,
-	}); err == nil {
-		res.Configured = append(res.Configured, "OMP ("+ompMCP+")")
-	} else {
-		res.Warnings = append(res.Warnings, err.Error())
-	}
-	for _, pair := range [][2]string{
-		{filepath.Join(home, ".omp", "agent", "commands", skillName+".md"), groupchatCommandDoc()},
-		{filepath.Join(home, ".omp", "agent", "skills", skillName, "SKILL.md"), groupchatSkillDoc(false)},
-		{filepath.Join(home, ".agents", "commands", skillName+".md"), groupchatCommandDoc()},
-		{filepath.Join(home, ".agents", "skills", skillName, "SKILL.md"), groupchatSkillDoc(false)},
-	} {
-		if err := writeTextFile(pair[0], pair[1]); err == nil {
-			res.Commands = append(res.Commands, pair[0])
-		}
-	}
+		case "codex":
+			cDir, err := codexDir(home)
+			if err != nil {
+				res.Warnings = append(res.Warnings, err.Error())
+				continue
+			}
+			if _, err := exec.LookPath("codex"); err == nil {
+				for _, legacy := range profile.Current.LegacyServiceNames {
+					if legacy != "" && legacy != serviceName {
+						_ = runCLI("codex", "mcp", "remove", legacy)
+					}
+				}
+				_ = runCLI("codex", "mcp", "remove", serviceName)
+				if err := runCLI("codex", "mcp", "add", serviceName, "--", binPath, "mcp-stdio", "--auto-start"); err == nil {
+					res.Configured = append(res.Configured, "Codex CLI ("+filepath.Join(cDir, "config.toml")+")")
+				} else {
+					res.Warnings = append(res.Warnings, err.Error())
+				}
+			} else {
+				res.Warnings = append(res.Warnings, "codex CLI not found on PATH; skipped "+filepath.Join(cDir, "config.toml"))
+			}
+			codexPrompt := filepath.Join(cDir, "prompts", skillName+".md")
+			codexSkill := filepath.Join(cDir, "skills", skillName, "SKILL.md")
+			if err := writeTextFile(codexPrompt, groupchatCommandDoc()); err == nil {
+				res.Commands = append(res.Commands, codexPrompt)
+			}
+			if err := writeTextFile(codexSkill, groupchatSkillDoc(false)); err == nil {
+				res.Commands = append(res.Commands, codexSkill)
+			}
 
-	// 5. Cursor (~/.cursor/mcp.json + commands + skills)
-	cursorDir := filepath.Join(home, ".cursor")
-	if _, err := os.Stat(cursorDir); err == nil {
-		cursorMCP := filepath.Join(cursorDir, "mcp.json")
-		if err := mergeMCPJSON(cursorMCP, serviceName, map[string]any{
-			"command": binPath,
-			"args":    stdioArgs,
-		}); err == nil {
-			res.Configured = append(res.Configured, "Cursor ("+cursorMCP+")")
-		} else {
-			res.Warnings = append(res.Warnings, err.Error())
-		}
-		cursorCmd := filepath.Join(cursorDir, "commands", skillName+".md")
-		cursorSkill := filepath.Join(cursorDir, "skills", skillName, "SKILL.md")
-		if err := writeTextFile(cursorCmd, groupchatCommandDoc()); err == nil {
-			res.Commands = append(res.Commands, cursorCmd)
-		}
-		if err := writeTextFile(cursorSkill, groupchatSkillDoc(true)); err == nil {
-			res.Commands = append(res.Commands, cursorSkill)
+		case "omp":
+			ompMCP := filepath.Join(home, ".omp", "agent", "mcp.json")
+			if err := mergeMCPJSON(ompMCP, serviceName, map[string]any{
+				"command": binPath,
+				"args":    stdioArgs,
+				"timeout": 10000,
+			}); err == nil {
+				res.Configured = append(res.Configured, "OMP ("+ompMCP+")")
+			} else {
+				res.Warnings = append(res.Warnings, err.Error())
+			}
+			for _, pair := range [][2]string{
+				{filepath.Join(home, ".omp", "agent", "commands", skillName+".md"), groupchatCommandDoc()},
+				{filepath.Join(home, ".omp", "agent", "skills", skillName, "SKILL.md"), groupchatSkillDoc(false)},
+				{filepath.Join(home, ".agents", "commands", skillName+".md"), groupchatCommandDoc()},
+				{filepath.Join(home, ".agents", "skills", skillName, "SKILL.md"), groupchatSkillDoc(false)},
+			} {
+				if err := writeTextFile(pair[0], pair[1]); err == nil {
+					res.Commands = append(res.Commands, pair[0])
+				}
+			}
+
+		case "cursor":
+			cursorDir := filepath.Join(home, ".cursor")
+			_, statErr := os.Stat(cursorDir)
+			if explicit || statErr == nil {
+				cursorMCP := filepath.Join(cursorDir, "mcp.json")
+				if err := mergeMCPJSON(cursorMCP, serviceName, map[string]any{
+					"command": binPath,
+					"args":    stdioArgs,
+				}); err == nil {
+					res.Configured = append(res.Configured, "Cursor ("+cursorMCP+")")
+				} else {
+					res.Warnings = append(res.Warnings, err.Error())
+				}
+				cursorCmd := filepath.Join(cursorDir, "commands", skillName+".md")
+				cursorSkill := filepath.Join(cursorDir, "skills", skillName, "SKILL.md")
+				if err := writeTextFile(cursorCmd, groupchatCommandDoc()); err == nil {
+					res.Commands = append(res.Commands, cursorCmd)
+				}
+				if err := writeTextFile(cursorSkill, groupchatSkillDoc(true)); err == nil {
+					res.Commands = append(res.Commands, cursorSkill)
+				}
+			}
 		}
 	}
 
 	return res, nil
+}
+
+// InstallAll installs the CLI binary and registers MCP + /groupchat command/skill
+// across Antigravity, Claude Code, Codex CLI, OMP, and Cursor.
+func InstallAll(currentExe string) (InstallResult, error) {
+	return Install(currentExe, InstallOptions{Clients: "all"})
 }

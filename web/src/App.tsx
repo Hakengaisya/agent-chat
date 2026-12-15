@@ -35,6 +35,7 @@ import { CreateRoomModal } from "./components/CreateRoomModal";
 import { DivergenceModal } from "./components/DivergenceModal";
 import { ChannelsSettingsModal, type RoomSettingsPatch } from "./components/ChannelsSettingsModal";
 import { TokenGateModal } from "./components/TokenGateModal";
+import { applyRoomDeleted, canDeleteRoom } from "./channelDelete";
 
 function upsertRoom(rooms: Room[], updated: Room): Room[] {
   const idx = rooms.findIndex((r) => r.slug === updated.slug);
@@ -374,6 +375,40 @@ export const App: React.FC = () => {
     }
   }, [loadRoomData]);
 
+  const applyDeletedRoom = useCallback(
+    (deletedSlug: string) => {
+      const wasActive = activeSlugRef.current === deletedSlug;
+      setRooms((prev) => applyRoomDeleted(prev, activeSlugRef.current, deletedSlug).rooms);
+      delete lastSyncedReadRef.current[deletedSlug];
+      if (pendingReadRef.current.slug === deletedSlug) {
+        if (markReadTimerRef.current !== null) {
+          window.clearTimeout(markReadTimerRef.current);
+          markReadTimerRef.current = null;
+        }
+        pendingReadRef.current = { slug: "", seq: 0 };
+      }
+      if (wasActive) {
+        activeSlugRef.current = "general";
+        messagesRef.current = [];
+        hasOlderRef.current = false;
+        setActiveSlug("general");
+        setMembers([]);
+        setMessages([]);
+        setOpenQuestions([]);
+        setRoadmapUpdate(null);
+        setHasOlderMessages(false);
+        setLoadingOlder(false);
+        setReplyTo(null);
+        setOnlyDecisions(false);
+        setSearchQuery("");
+        setSearchResults(null);
+        setMobileMembersOpen(false);
+        void loadRoomData("general");
+      }
+    },
+    [loadRoomData],
+  );
+
   // Initial load + WebSocket subscription.
   useEffect(() => {
     void bootstrap();
@@ -409,10 +444,7 @@ export const App: React.FC = () => {
           setRooms((prev) => upsertRoom(prev, ev.payload));
           break;
         case "room.deleted":
-          setRooms((prev) => prev.filter((r) => r.slug !== ev.payload.slug));
-          if (activeSlugRef.current === ev.payload.slug) {
-            setActiveSlug("general");
-          }
+          applyDeletedRoom(ev.payload.slug);
           break;
         case "member.joined":
         case "member.updated":
@@ -534,7 +566,7 @@ export const App: React.FC = () => {
         window.clearTimeout(markReadTimerRef.current);
       }
     };
-  }, [bootstrap, loadRoomData, notify, scheduleMarkHumanRead]);
+  }, [applyDeletedRoom, bootstrap, loadRoomData, notify, scheduleMarkHumanRead]);
 
   useEffect(() => {
     setTypingMap({});
@@ -959,6 +991,25 @@ export const App: React.FC = () => {
       }
     },
     [activeRoom.slug, notify],
+  );
+
+  const handleDeleteRoom = useCallback(
+    async (slug: string) => {
+      if (!canDeleteRoom(slug)) {
+        const msg = "默认频道 #general 不可删除";
+        notify(msg);
+        throw new Error(msg);
+      }
+      try {
+        await api.deleteRoom(slug);
+        applyDeletedRoom(slug);
+        notify(`已永久删除 #${slug}`);
+      } catch (err: unknown) {
+        notify(err instanceof Error ? err.message : `删除 #${slug} 失败`);
+        throw err;
+      }
+    },
+    [applyDeletedRoom, notify],
   );
 
   const handleUpdateAnyRoom = useCallback(
@@ -1455,6 +1506,7 @@ export const App: React.FC = () => {
           onClose={closeChannelSettings}
           onSelectRoom={handleSelectRoom}
           onUpdateRoom={handleUpdateAnyRoom}
+          onDeleteRoom={handleDeleteRoom}
           onNotify={notify}
         />
       )}

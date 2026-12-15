@@ -424,7 +424,32 @@ func (s *Store) DeleteRoom(ctx context.Context, slug string) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	res, err := s.writer.ExecContext(ctx, `DELETE FROM rooms WHERE slug = ?`, norm)
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin delete room tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `SELECT local_path FROM attachments WHERE room_slug = ?`, norm)
+	if err != nil {
+		return s.translateErr(fmt.Errorf("load room attachments for delete: %w", err))
+	}
+	var registeredPaths []string
+	for rows.Next() {
+		var p string
+		if scanErr := rows.Scan(&p); scanErr != nil {
+			rows.Close()
+			return fmt.Errorf("scan room attachment path: %w", scanErr)
+		}
+		registeredPaths = append(registeredPaths, p)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate room attachment paths: %w", err)
+	}
+	rows.Close()
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM rooms WHERE slug = ?`, norm)
 	if err != nil {
 		return s.translateErr(fmt.Errorf("delete room: %w", err))
 	}
@@ -432,8 +457,60 @@ func (s *Store) DeleteRoom(ctx context.Context, slug string) error {
 	if affected == 0 {
 		return domain.NewError(domain.ErrRoomNotFound, "room not found: "+norm, "")
 	}
-	if attDir := s.AttachmentsDir(); attDir != "" {
-		_ = os.RemoveAll(filepath.Join(attDir, norm))
+	if err := tx.Commit(); err != nil {
+		return s.translateErr(fmt.Errorf("commit delete room: %w", err))
 	}
+
+	cleanupRoomAttachments(s.AttachmentsDir(), norm, registeredPaths)
 	return nil
+}
+
+func cleanupRoomAttachments(attDir, slug string, registeredPaths []string) {
+	if strings.TrimSpace(attDir) == "" {
+		return
+	}
+	absAttDir, err := filepath.Abs(filepath.Clean(attDir))
+	if err != nil {
+		return
+	}
+	roomDir := filepath.Join(absAttDir, slug)
+	info, err := os.Lstat(roomDir)
+	if err != nil || !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return
+	}
+	realAttDir, err := filepath.EvalSymlinks(absAttDir)
+	if err != nil {
+		return
+	}
+	realRoomDir, err := filepath.EvalSymlinks(roomDir)
+	if err != nil {
+		return
+	}
+	safeRoomDir, ok := safeChildPathUnderRoot(realAttDir, realRoomDir)
+	if !ok {
+		return
+	}
+	expectedRoomDir := filepath.Join(realAttDir, slug)
+	if canonicalAttachmentPathKey(safeRoomDir) != canonicalAttachmentPathKey(expectedRoomDir) {
+		return
+	}
+
+	seen := make(map[string]bool, len(registeredPaths))
+	for _, rawPath := range registeredPaths {
+		safePath, ok := safeChildPathUnderRoot(safeRoomDir, rawPath)
+		if !ok {
+			continue
+		}
+		key := canonicalAttachmentPathKey(safePath)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		fi, lErr := os.Lstat(safePath)
+		if lErr != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		_ = os.Remove(safePath)
+	}
+	_ = os.Remove(safeRoomDir)
 }

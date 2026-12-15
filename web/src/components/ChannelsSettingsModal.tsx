@@ -8,8 +8,10 @@ import {
   RotateCcw,
   Save,
   Settings,
+  Trash2,
   X,
 } from "lucide-react";
+import { canDeleteRoom, isDeleteConfirmationMatch } from "../channelDelete";
 import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
 import { type Room } from "../types/domain";
 
@@ -29,6 +31,7 @@ interface ChannelsSettingsModalProps {
   onClose: () => void;
   onSelectRoom: (slug: string) => void;
   onUpdateRoom: (slug: string, patch: RoomSettingsPatch) => Promise<void>;
+  onDeleteRoom: (slug: string) => Promise<void>;
   onNotify: (msg: string) => void;
 }
 
@@ -39,6 +42,7 @@ interface ChannelSettingsRowProps {
   isActive: boolean;
   onSelect: () => void;
   onUpdate: (patch: RoomSettingsPatch) => Promise<void>;
+  onDelete: () => Promise<void>;
 }
 
 const ChannelSettingsRow: React.FC<ChannelSettingsRowProps> = ({
@@ -46,12 +50,17 @@ const ChannelSettingsRow: React.FC<ChannelSettingsRowProps> = ({
   isActive,
   onSelect,
   onUpdate,
+  onDelete,
 }) => {
   const [title, setTitle] = useState(room.title);
   const [topic, setTopic] = useState(room.topic);
   const [workspace, setWorkspace] = useState(room.workspace ?? "");
   const [turnsDraft, setTurnsDraft] = useState(String(room.max_auto_turns));
   const [saving, setSaving] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [confirmInput, setConfirmInput] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   useEffect(() => {
     setTitle(room.title);
@@ -60,7 +69,16 @@ const ChannelSettingsRow: React.FC<ChannelSettingsRowProps> = ({
     setTurnsDraft(String(room.max_auto_turns));
   }, [room.slug, room.title, room.topic, room.workspace, room.max_auto_turns]);
 
+  useEffect(() => {
+    setConfirmOpen(false);
+    setConfirmInput("");
+    setDeleteError(null);
+  }, [room.slug]);
+
   const isRoadmap = room.channel_type === "roadmap";
+  const deletable = canDeleteRoom(room.slug);
+  const confirmMatched = isDeleteConfirmationMatch(room.slug, confirmInput);
+  const busy = saving || deleting;
   const parsedTurns = Number.parseInt(turnsDraft.trim(), 10);
   const turnsValid = isRoadmap || (!Number.isNaN(parsedTurns) && parsedTurns >= 0 && parsedTurns <= 1000);
   const trimmedTitle = title.trim();
@@ -71,7 +89,7 @@ const ChannelSettingsRow: React.FC<ChannelSettingsRowProps> = ({
     (!isRoadmap && turnsValid && parsedTurns !== room.max_auto_turns);
 
   const runAction = async (patch: RoomSettingsPatch) => {
-    if (saving) return;
+    if (busy) return;
     setSaving(true);
     try {
       await onUpdate(patch);
@@ -82,7 +100,7 @@ const ChannelSettingsRow: React.FC<ChannelSettingsRowProps> = ({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!dirty || !turnsValid || saving) return;
+    if (!dirty || !turnsValid || busy) return;
     const patch: RoomSettingsPatch = {};
     if (trimmedTitle && trimmedTitle !== room.title) patch.title = trimmedTitle;
     if (topic.trim() !== room.topic) patch.topic = topic.trim();
@@ -92,10 +110,36 @@ const ChannelSettingsRow: React.FC<ChannelSettingsRowProps> = ({
     await runAction(patch);
   };
 
+  const openDeleteConfirm = () => {
+    if (!deletable || busy) return;
+    setConfirmOpen(true);
+    setConfirmInput("");
+    setDeleteError(null);
+  };
+
+  const closeDeleteConfirm = () => {
+    if (deleting) return;
+    setConfirmOpen(false);
+    setConfirmInput("");
+    setDeleteError(null);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deletable || !confirmMatched || busy) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await onDelete();
+    } catch (err: unknown) {
+      setDeleteError(err instanceof Error ? err.message : `删除 #${room.slug} 失败`);
+      setDeleting(false);
+    }
+  };
+
   const capped = room.max_auto_turns > 0 && room.auto_turns_used >= room.max_auto_turns;
 
   return (
-    <form className={isActive ? "channel-settings-row active" : "channel-settings-row"} onSubmit={(e) => void handleSave(e)}>
+    <div className={isActive ? "channel-settings-row active" : "channel-settings-row"}>
       <div className="channel-settings-row-head">
         <div className="channel-settings-id">
           <span className="mono" style={{ fontWeight: 650 }}>#{room.slug}</span>
@@ -111,7 +155,7 @@ const ChannelSettingsRow: React.FC<ChannelSettingsRowProps> = ({
         </div>
         <div className="channel-settings-actions">
           {!isActive && (
-            <button type="button" className="btn" onClick={onSelect} title={`切换到 #${room.slug}`}>
+            <button type="button" className="btn" disabled={busy} onClick={onSelect} title={`切换到 #${room.slug}`}>
               <ArrowRight size={12} />
               <span>进入</span>
             </button>
@@ -121,7 +165,7 @@ const ChannelSettingsRow: React.FC<ChannelSettingsRowProps> = ({
               <button
                 type="button"
                 className="btn"
-                disabled={saving || room.auto_turns_used === 0}
+                disabled={busy || room.auto_turns_used === 0}
                 title="将本频道连续 AI 轮数清零"
                 onClick={() => void runAction({ reset_auto_turns: true })}
               >
@@ -131,7 +175,7 @@ const ChannelSettingsRow: React.FC<ChannelSettingsRowProps> = ({
               <button
                 type="button"
                 className={room.paused ? "btn btn-primary" : "btn"}
-                disabled={saving}
+                disabled={busy}
                 onClick={() => void runAction({ paused: !room.paused })}
               >
                 {room.paused ? <Play size={12} /> : <Pause size={12} />}
@@ -139,27 +183,91 @@ const ChannelSettingsRow: React.FC<ChannelSettingsRowProps> = ({
               </button>
             </>
           )}
-          {room.slug !== "general" && (
-            <button
-              type="button"
-              className="btn"
-              disabled={saving}
-              onClick={() => void runAction({ archived: !room.archived })}
-            >
-              {room.archived ? <ArchiveRestore size={12} /> : <Archive size={12} />}
-              <span>{room.archived ? "恢复归档" : "归档"}</span>
-            </button>
+          {deletable && (
+            <>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() => void runAction({ archived: !room.archived })}
+              >
+                {room.archived ? <ArchiveRestore size={12} /> : <Archive size={12} />}
+                <span>{room.archived ? "恢复归档" : "归档"}</span>
+              </button>
+              <span className="channel-settings-action-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className="btn btn-danger channel-delete-trigger"
+                disabled={busy}
+                aria-expanded={confirmOpen}
+                onClick={confirmOpen ? closeDeleteConfirm : openDeleteConfirm}
+              >
+                <Trash2 size={12} />
+                <span>删除</span>
+              </button>
+            </>
           )}
         </div>
       </div>
 
-      <div className="channel-settings-grid">
+      {deletable && confirmOpen && (
+        <div className="channel-delete-confirm" role="region" aria-label={`确认永久删除 #${room.slug}`}>
+          <div className="channel-delete-confirm-title">永久删除 #{room.slug}</div>
+          <p className="channel-delete-confirm-desc">
+            此操作将永久删除 #{room.slug} 的全部消息、问卷与已上传附件，且无法撤销。若只是想隐藏并保留历史记录，请改用「归档」。
+          </p>
+          <label className="channel-settings-field">
+            <span>
+              请输入频道标识 <strong className="mono">{room.slug}</strong> 以确认删除
+            </span>
+            <input
+              className="input mono"
+              value={confirmInput}
+              disabled={deleting}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={room.slug}
+              onChange={(e) => setConfirmInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleConfirmDelete();
+                } else if (e.key === "Escape") {
+                  e.stopPropagation();
+                  closeDeleteConfirm();
+                }
+              }}
+            />
+          </label>
+          {deleteError && (
+            <div className="channel-delete-error" role="alert">
+              {deleteError}
+            </div>
+          )}
+          <div className="channel-delete-confirm-actions">
+            <button type="button" className="btn" disabled={deleting} onClick={closeDeleteConfirm}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger-solid"
+              disabled={!confirmMatched || busy}
+              onClick={() => void handleConfirmDelete()}
+            >
+              <Trash2 size={12} />
+              <span>{deleting ? "删除中..." : `永久删除 #${room.slug}`}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      <form className="channel-settings-grid" onSubmit={(e) => void handleSave(e)}>
         <label className="channel-settings-field">
           <span>标题 (Title)</span>
           <input
             className="input"
             value={title}
-            disabled={saving}
+            disabled={busy}
             onChange={(e) => setTitle(e.target.value)}
             placeholder={room.slug}
           />
@@ -173,7 +281,7 @@ const ChannelSettingsRow: React.FC<ChannelSettingsRowProps> = ({
               max={1000}
               className="input mono tabular"
               value={turnsDraft}
-              disabled={saving}
+              disabled={busy}
               onChange={(e) => setTurnsDraft(e.target.value)}
             />
           </label>
@@ -183,7 +291,7 @@ const ChannelSettingsRow: React.FC<ChannelSettingsRowProps> = ({
           <input
             className="input mono"
             value={workspace}
-            disabled={saving}
+            disabled={busy}
             onChange={(e) => setWorkspace(e.target.value)}
             placeholder="可选本地工作区路径"
           />
@@ -193,7 +301,7 @@ const ChannelSettingsRow: React.FC<ChannelSettingsRowProps> = ({
           <input
             className="input"
             value={topic}
-            disabled={saving}
+            disabled={busy}
             onChange={(e) => setTopic(e.target.value)}
             placeholder="简述频道职责、上下文和边界约束"
           />
@@ -202,14 +310,14 @@ const ChannelSettingsRow: React.FC<ChannelSettingsRowProps> = ({
           <button
             type="submit"
             className={dirty ? "btn btn-primary" : "btn"}
-            disabled={!dirty || !turnsValid || saving}
+            disabled={!dirty || !turnsValid || busy}
           >
             <Save size={12} />
             <span>{saving ? "保存中..." : "保存更改"}</span>
           </button>
         </div>
-      </div>
-    </form>
+      </form>
+    </div>
   );
 };
 
@@ -219,6 +327,7 @@ export const ChannelsSettingsModal: React.FC<ChannelsSettingsModalProps> = ({
   onClose,
   onSelectRoom,
   onUpdateRoom,
+  onDeleteRoom,
   onNotify,
 }) => {
   const backdropDismiss = useBackdropDismiss(onClose);
@@ -406,6 +515,7 @@ export const ChannelsSettingsModal: React.FC<ChannelsSettingsModalProps> = ({
                     onClose();
                   }}
                   onUpdate={(patch) => onUpdateRoom(r.slug, patch)}
+                  onDelete={() => onDeleteRoom(r.slug)}
                 />
               ))
             )}

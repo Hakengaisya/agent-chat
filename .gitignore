@@ -12,6 +12,7 @@
 *.db-shm
 
 # Frontend build artifacts & deps
+/dist/
 web/node_modules/
 web/dist/
 internal/webui/dist/

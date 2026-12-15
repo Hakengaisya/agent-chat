@@ -28,6 +28,7 @@ type Profile struct {
 	PromptName         string
 	LegacyPromptName   string
 	Version            string
+	UpdateRepo         string
 }
 
 // Current holds the active runtime profile for standalone AgentChat.
@@ -52,6 +53,7 @@ var Current = Profile{
 	PromptName:         "agent_chat_etiquette",
 	LegacyPromptName:   "agentroom_etiquette",
 	Version:            "0.2.0",
+	UpdateRepo:         "Hakengaisya/agent-chat",
 }
 
 // EnvKey returns the primary environment variable name for suffix (for example, "HUB" -> "AGENTCHAT_HUB").

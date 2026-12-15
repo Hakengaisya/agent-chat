@@ -195,6 +195,10 @@ func (c *Client) UpdateRoom(ctx context.Context, slug string, in domain.UpdateRo
 	return res.Room, nil
 }
 
+func (c *Client) DeleteRoom(ctx context.Context, slug string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/api/v1/rooms/"+url.PathEscape(slug), nil, nil)
+}
+
 func (c *Client) JoinRoom(ctx context.Context, in domain.JoinRoomInput) (domain.JoinRoomResult, error) {
 	var res domain.JoinRoomResult
 	path := "/api/v1/join"
