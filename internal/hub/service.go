@@ -699,11 +699,13 @@ func (s *Service) BindMCPSessionIfOnline(ctx context.Context, slug, memberID, se
 }
 
 func (s *Service) MarkRead(ctx context.Context, slug, memberID string, lastReadSeq int64) (domain.Member, error) {
-	m, err := s.store.MarkRead(ctx, slug, memberID, lastReadSeq)
+	m, changed, err := s.store.MarkReadChanged(ctx, slug, memberID, lastReadSeq)
 	if err != nil {
 		return domain.Member{}, err
 	}
-	s.emit("member.updated", m.RoomSlug, m)
+	if changed {
+		s.emit("member.updated", m.RoomSlug, m)
+	}
 	return m, nil
 }
 
@@ -747,6 +749,11 @@ func (s *Service) ReadMessages(ctx context.Context, in domain.ReadMessagesInput)
 	}
 	if strings.TrimSpace(in.MemberID) != "" {
 		s.TouchMember(ctx, in.Room, in.MemberID, "")
+		if in.MarkRead && res.ReadAdvanced {
+			if m, err := s.store.GetMember(ctx, in.Room, in.MemberID); err == nil && !m.Removed {
+				s.emit("member.updated", m.RoomSlug, m)
+			}
+		}
 	}
 	return res, nil
 }
@@ -1062,6 +1069,7 @@ func (s *Service) advanceDeliveredOnWait(ctx context.Context, slug string, membe
 	if target > member.LastDeliveredSeq {
 		if updated, err := s.store.MarkDelivered(ctx, slug, member.MemberID, target); err == nil {
 			*member = updated
+			s.emit("member.updated", slug, updated)
 		}
 	}
 }
@@ -1121,8 +1129,9 @@ func (s *Service) WaitForMessages(ctx context.Context, in domain.WaitForMessages
 		s.leaveWait(member.MemberID)
 		return domain.WaitForMessagesResult{}, err
 	}
+	cursorAdvanced := updated.LastDeliveredSeq > member.LastDeliveredSeq
 	member = updated
-	if statusChanged {
+	if statusChanged || cursorAdvanced {
 		s.emit("member.updated", slug, updated)
 	}
 	if activeChanged {

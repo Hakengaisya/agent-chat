@@ -380,17 +380,17 @@ type Question struct {
 
 // Message is an immutable, strictly sequenced room message.
 type Message struct {
-	ID            int64        `json:"id"`
-	RoomSlug      string       `json:"room_slug"`
-	Seq           int64        `json:"seq"`
-	MemberID      string       `json:"member_id"`
-	AuthorName    string       `json:"author_name"`
-	AuthorIsHuman bool         `json:"author_is_human"`
-	Kind          MessageKind  `json:"kind"`
-	Content       string       `json:"content"`
-	ReplyToSeq    *int64       `json:"reply_to_seq,omitempty"`
-	Mentions      []string     `json:"mentions"`
-	IsDecision    bool         `json:"is_decision"`
+	ID              int64        `json:"id"`
+	RoomSlug        string       `json:"room_slug"`
+	Seq             int64        `json:"seq"`
+	MemberID        string       `json:"member_id"`
+	AuthorName      string       `json:"author_name"`
+	AuthorIsHuman   bool         `json:"author_is_human"`
+	Kind            MessageKind  `json:"kind"`
+	Content         string       `json:"content"`
+	ReplyToSeq      *int64       `json:"reply_to_seq,omitempty"`
+	Mentions        []string     `json:"mentions"`
+	IsDecision      bool         `json:"is_decision"`
 	CommitSHA       string       `json:"commit_sha,omitempty"`
 	ReviewStatus    ReviewStatus `json:"review_status,omitempty"`
 	Attachments     []Attachment `json:"attachments,omitempty"`
@@ -580,12 +580,13 @@ type ReadMessagesInput struct {
 }
 
 type ReadMessagesResult struct {
-	RoomState   RoomState `json:"room_state"`
-	Messages    []Message `json:"messages"`
-	AfterSeq    int64     `json:"after_seq"`
-	LastReadSeq int64     `json:"last_read_seq,omitempty"`
-	HasMore     bool      `json:"has_more"`
-	LatestSeq   int64     `json:"latest_seq"`
+	RoomState    RoomState `json:"room_state"`
+	ReadAdvanced bool      `json:"-"`
+	Messages     []Message `json:"messages"`
+	AfterSeq     int64     `json:"after_seq"`
+	LastReadSeq  int64     `json:"last_read_seq,omitempty"`
+	HasMore      bool      `json:"has_more"`
+	LatestSeq    int64     `json:"latest_seq"`
 }
 
 type SearchMessagesInput struct {
@@ -639,15 +640,22 @@ type PostMessageInput struct {
 	Control         *PostControlOptions `json:"-"` // Server-only control-plane overrides.
 }
 
+type DeliveryWarning struct {
+	MemberID string `json:"member_id"`
+	Seq      int64  `json:"seq"`
+	State    string `json:"state"`
+}
+
 type PostMessageResult struct {
-	Posted               bool      `json:"posted"`
-	Stale                bool      `json:"stale"`
-	CurrentSeq           int64     `json:"current_seq"`
-	Message              *Message  `json:"message,omitempty"`
-	MissedMessages       []Message `json:"missed_messages"`
-	HasHumanInterjection bool      `json:"has_human_interjection"`
-	RoomState            RoomState `json:"room_state"`
-	Reason               string    `json:"reason,omitempty"`
+	DeliveryWarnings     []DeliveryWarning `json:"delivery_warnings,omitempty"`
+	Posted               bool              `json:"posted"`
+	Stale                bool              `json:"stale"`
+	CurrentSeq           int64             `json:"current_seq"`
+	Message              *Message          `json:"message,omitempty"`
+	MissedMessages       []Message         `json:"missed_messages"`
+	HasHumanInterjection bool              `json:"has_human_interjection"`
+	RoomState            RoomState         `json:"room_state"`
+	Reason               string            `json:"reason,omitempty"`
 }
 
 type WaitForMessagesInput struct {
@@ -756,11 +764,11 @@ type WSEvent struct {
 }
 
 const (
-	DefaultMaxAutoTurns   = 50
-	DefaultReadLimit      = 50
-	MaxReadLimit          = 200
-	DefaultJoinContext    = 20
-	MaxJoinContext        = 100
+	DefaultMaxAutoTurns      = 50
+	DefaultReadLimit         = 50
+	MaxReadLimit             = 200
+	DefaultJoinContext       = 20
+	MaxJoinContext           = 100
 	DefaultWaitTimeoutSec    = 30
 	MinWaitTimeoutSec        = 1
 	MaxWaitTimeoutSec        = 120

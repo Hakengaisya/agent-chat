@@ -257,7 +257,7 @@ func AllTools() []ToolDefinition {
 		},
 		{
 			Name:        "post_message",
-			Description: "Atomically post a message (or kind='pass' to yield without waking other AIs) with optional commit_sha/review_status metadata and expected_last_seq optimistic concurrency guards.",
+			Description: "Atomically post a message (or kind='pass' to yield without waking other AIs) with optional commit_sha/review_status metadata and expected_last_seq optimistic concurrency guards. Reports delivery_warnings when a directly mentioned agent is offline or muted.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

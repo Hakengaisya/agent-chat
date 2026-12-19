@@ -50,6 +50,7 @@ import { MarkdownRenderer } from "./MarkdownRenderer";
 import { mentionIndex, type MentionIndex, type MentionMemberLike } from "../mentions";
 import { QuestionCard } from "./QuestionCard";
 import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
+import { deliveryLine } from "../mentionDelivery";
 
 const EMPTY_RECIPIENTS: readonly string[] = [];
 
@@ -57,6 +58,7 @@ interface MessageListProps {
   room: Room;
   messages: Message[];
   members: Member[];
+  roster: Member[];
   openQuestions: Question[];
   onlyDecisions: boolean;
   searchQuery: string;
@@ -204,6 +206,7 @@ const AttachmentFileCard: React.FC<{
 interface MessageRowProps {
   names: MentionIndex;
   msg: Message;
+  delivery?: string;
   displayName: string;
   clientType: string;
   role: string;
@@ -231,6 +234,7 @@ interface MessageRowProps {
 const MessageRow: React.FC<MessageRowProps> = React.memo(({
   names,
   msg,
+  delivery,
   displayName,
   clientType,
   role,
@@ -474,6 +478,16 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(({
           )
         )}
 
+        {!isRecalled && !editing && delivery && (
+          <div
+            className="mention-delivery"
+            data-pending={delivery.startsWith("Offline,") || delivery.startsWith("Unconfirmed")}
+          >
+            <AtSign size={12} aria-hidden="true" />
+            <span>{delivery}</span>
+          </div>
+        )}
+
         {!isRecalled && confirmingRecall && (
           <div className="msg-recall-confirm">
             <span>确认撤回此消息？撤回后内容、附件和 @ 提醒将被清除（序号保留）。</span>
@@ -641,6 +655,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   room,
   messages,
   members,
+  roster,
   openQuestions: openQuestionsProp,
   onlyDecisions,
   searchQuery,
@@ -708,6 +723,16 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     }
     return mentionIndex(entries);
   }, [activeMentionSignature]);
+
+  const seats = useMemo(
+    () =>
+      new Map(
+        roster
+          .filter((m) => m.room_slug === room.slug && !m.removed && !m.is_human)
+          .map((m) => [m.member_id, m]),
+      ),
+    [roster, room.slug],
+  );
 
   const memberMetaSignature = useMemo(
     () =>
@@ -1229,6 +1254,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                 key={m.seq}
                 names={names}
                 msg={m}
+                delivery={deliveryLine(m, seats)}
                 displayName={displayName}
                 clientType={meta?.clientType ?? ""}
                 role={meta?.role ?? ""}

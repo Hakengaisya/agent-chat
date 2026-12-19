@@ -1415,6 +1415,7 @@ export const App: React.FC = () => {
               room={activeRoom}
               messages={displayedMessages}
               members={messageListMembers}
+              roster={members}
               openQuestions={openQuestions}
               onlyDecisions={onlyDecisions}
               searchQuery={searchQuery}
