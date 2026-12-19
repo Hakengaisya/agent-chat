@@ -767,9 +767,10 @@ func MessageMentionsMember(msg Message, member Member) bool {
 	return sum.MentionsMember || sum.MentionsAll
 }
 
-// MessageWakesMember reports whether msg should wake an AI listener or auto_wake session:
-// always true on @member or @all, true on human messages that do not target other specific @members,
-// and never true on messages authored by member itself.
+// MessageWakesMember reports whether msg should wake an AI listener or auto_wake session: always on
+// @member or @all (a human reply to an agent's message is stored as a mention of that agent), never on
+// the member's own messages, and on human messages that target no specific member unless the channel's
+// reply mode made them mentions only.
 func MessageWakesMember(msg Message, member Member) bool {
 	if msg.RecalledAt != nil {
 		return false
@@ -781,10 +782,28 @@ func MessageWakesMember(msg Message, member Member) bool {
 	if sum.MentionsMember || sum.MentionsAll {
 		return true
 	}
-	if msg.NoBroadcastWake {
+	if msg.NoBroadcastWake || msg.MentionsOnly {
 		return false
 	}
 	return msg.AuthorIsHuman && !sum.HasOtherDirectedTag
+}
+
+// MarkWakes records on each message whether it is addressed to the reading seat.
+func MarkWakes(msgs []Message, reader Member) {
+	for i := range msgs {
+		wakes := MessageWakesMember(msgs[i], reader)
+		msgs[i].WakesMe = &wakes
+	}
+}
+
+// ValidateReplyMode normalizes a channel reply mode.
+func ValidateReplyMode(raw string) (string, error) {
+	switch mode := strings.ToLower(strings.TrimSpace(raw)); mode {
+	case ReplyModeDuty, ReplyModeMentions, ReplyModeEveryone:
+		return mode, nil
+	default:
+		return "", NewError(ErrInvalidArgument, "invalid reply_mode: "+raw, "Allowed values: duty, mentions, everyone")
+	}
 }
 
 var idEncoding = base32.NewEncoding("0123456789abcdefghjkmnpqrstvwxyz").WithPadding(base32.NoPadding)

@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS rooms (
     archived            INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
     max_auto_turns      INTEGER NOT NULL DEFAULT 50 CHECK (max_auto_turns >= 0),
     auto_turns_used     INTEGER NOT NULL DEFAULT 0 CHECK (auto_turns_used >= 0),
+    reply_mode          TEXT NOT NULL DEFAULT '',
     latest_seq          INTEGER NOT NULL DEFAULT 0 CHECK (latest_seq >= 0),
     human_last_read_seq INTEGER NOT NULL DEFAULT 0 CHECK (human_last_read_seq >= 0),
     created_at          TEXT NOT NULL,
@@ -133,6 +134,7 @@ CREATE TABLE IF NOT EXISTS messages (
     attachments_json TEXT NOT NULL DEFAULT '[]',
     question_id      TEXT NOT NULL DEFAULT '',
     no_broadcast_wake INTEGER NOT NULL DEFAULT 0 CHECK (no_broadcast_wake IN (0, 1)),
+    mentions_only    INTEGER NOT NULL DEFAULT 0 CHECK (mentions_only IN (0, 1)),
     timeline_hidden  INTEGER NOT NULL DEFAULT 0 CHECK (timeline_hidden IN (0, 1)),
     edited_at        TEXT NOT NULL DEFAULT '',
     recalled_at      TEXT NOT NULL DEFAULT '',
@@ -262,6 +264,11 @@ func migrateColumns(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("add recalled_by column: %w", err)
 		}
 	}
+	if !existing["mentions_only"] {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN mentions_only INTEGER NOT NULL DEFAULT 0 CHECK (mentions_only IN (0, 1))`); err != nil {
+			return fmt.Errorf("add mentions_only column: %w", err)
+		}
+	}
 	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_messages_commit ON messages(commit_sha) WHERE commit_sha != ''`); err != nil {
 		return fmt.Errorf("create commit index: %w", err)
 	}
@@ -298,6 +305,11 @@ func migrateColumns(ctx context.Context, db *sql.DB) error {
 	if !roomCols["channel_type"] {
 		if _, err := db.ExecContext(ctx, `ALTER TABLE rooms ADD COLUMN channel_type TEXT NOT NULL DEFAULT 'discussion'`); err != nil {
 			return fmt.Errorf("add channel_type column: %w", err)
+		}
+	}
+	if !roomCols["reply_mode"] {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE rooms ADD COLUMN reply_mode TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add reply_mode column: %w", err)
 		}
 	}
 	if err := backfillRoomJoinCodes(ctx, db); err != nil {

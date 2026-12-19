@@ -14,7 +14,7 @@ import (
 
 const messageSelectCols = `
 	id, room_slug, seq, member_id, author_name, author_is_human,
-	kind, content, reply_to_seq, mentions_json, is_decision, commit_sha, review_status, attachments_json, question_id, no_broadcast_wake, timeline_hidden, edited_at, recalled_at, recalled_by, created_at
+	kind, content, reply_to_seq, mentions_json, is_decision, commit_sha, review_status, attachments_json, question_id, no_broadcast_wake, mentions_only, timeline_hidden, edited_at, recalled_at, recalled_by, created_at
 `
 
 func scanMessage(sc scanner) (domain.Message, error) {
@@ -28,6 +28,7 @@ func scanMessage(sc scanner) (domain.Message, error) {
 		reviewStatus       string
 		attachmentsJSON    string
 		noBroadcastWakeInt int
+		mentionsOnlyInt    int
 		timelineHiddenInt  int
 		editedAt           string
 		recalledAt         string
@@ -51,6 +52,7 @@ func scanMessage(sc scanner) (domain.Message, error) {
 		&attachmentsJSON,
 		&m.QuestionID,
 		&noBroadcastWakeInt,
+		&mentionsOnlyInt,
 		&timelineHiddenInt,
 		&editedAt,
 		&recalledAt,
@@ -78,6 +80,7 @@ func scanMessage(sc scanner) (domain.Message, error) {
 		}
 	}
 	m.NoBroadcastWake = noBroadcastWakeInt == 1
+	m.MentionsOnly = mentionsOnlyInt == 1
 	m.TimelineHidden = timelineHiddenInt == 1
 	if editedAt != "" {
 		t := parseTime(editedAt)
@@ -365,6 +368,7 @@ func (s *Store) ReadMessagesForWaiter(ctx context.Context, member domain.Member,
 	if err := rows.Err(); err != nil {
 		return nil, domain.RoomState{}, err
 	}
+	domain.MarkWakes(out, member)
 	s.hydrateMessageQuestions(ctx, out)
 	return out, room.State(), nil
 }
@@ -607,6 +611,13 @@ func (s *Store) PostMessageWithHook(ctx context.Context, in domain.PostMessageIn
 		if ctrl != nil && ctrl.OverrideMentions != nil {
 			mentions = append([]string{}, ctrl.OverrideMentions...)
 		}
+		mentionsOnly := false
+		if member.IsHuman && !suppressBroadcast && (ctrl == nil || ctrl.OverrideMentions == nil) &&
+			kind != domain.KindPass && kind != domain.KindSystem {
+			if mentions, mentionsOnly, err = addressHumanChat(ctx, tx, slug, in.ReplyToSeq, member.MemberID, roster, mentions); err != nil {
+				return err
+			}
+		}
 		if hook != nil {
 			if err := hook(ctx, tx, PostTxInfo{
 				RoomSlug: slug,
@@ -646,10 +657,10 @@ func (s *Store) PostMessageWithHook(ctx context.Context, in domain.PostMessageIn
 		res, err := tx.ExecContext(ctx, `
 			INSERT INTO messages (
 				room_slug, seq, member_id, author_name, author_is_human,
-				kind, content, reply_to_seq, mentions_json, is_decision, commit_sha, review_status, attachments_json, no_broadcast_wake, created_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				kind, content, reply_to_seq, mentions_json, is_decision, commit_sha, review_status, attachments_json, no_broadcast_wake, mentions_only, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, slug, newSeq, member.MemberID, member.DisplayName, boolToInt(member.IsHuman),
-			string(kind), content, replyVal, string(mentionsBytes), boolToInt(isDecision), commitSHA, string(in.ReviewStatus), attachmentsJSON, boolToInt(suppressBroadcast), nowStr)
+			string(kind), content, replyVal, string(mentionsBytes), boolToInt(isDecision), commitSHA, string(in.ReviewStatus), attachmentsJSON, boolToInt(suppressBroadcast), boolToInt(mentionsOnly), nowStr)
 		if err != nil {
 			return fmt.Errorf("insert message: %w", err)
 		}
@@ -721,6 +732,7 @@ func (s *Store) PostMessageWithHook(ctx context.Context, in domain.PostMessageIn
 			ReviewStatus:    in.ReviewStatus,
 			Attachments:     attachments,
 			NoBroadcastWake: suppressBroadcast,
+			MentionsOnly:    mentionsOnly,
 			CreatedAt:       nowTime,
 		}
 		if !paused && (maxAutoTurns <= 0 || nextAutoTurns < maxAutoTurns) {
@@ -858,6 +870,33 @@ func isMessageMutable(msg domain.Message) error {
 	return nil
 }
 
+// addressHumanChat applies the channel reply path (D45) to a human chat message that mentions nobody.
+// A reply to an agent's message addresses that agent, stored as a mention so delivery tracking and
+// offline warnings cover it. Otherwise a mentions-only channel wakes nobody. Duty members cannot be
+// assigned yet, so duty and everyone channels keep waking every AI.
+func addressHumanChat(ctx context.Context, tx *sql.Tx, slug string, replyTo *int64, author string, roster []domain.Member, mentions []string) ([]string, bool, error) {
+	if len(mentions) > 0 {
+		return mentions, false, nil
+	}
+	if replyTo != nil {
+		var target string
+		err := tx.QueryRowContext(ctx, `SELECT member_id FROM messages WHERE room_slug = ? AND seq = ? AND recalled_at = ''`, slug, *replyTo).Scan(&target)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, false, fmt.Errorf("load replied message: %w", err)
+		}
+		for _, m := range roster {
+			if m.MemberID == target && target != author && !m.IsHuman && m.ClientType != "system" {
+				return []string{target}, false, nil
+			}
+		}
+	}
+	var mode string
+	if err := tx.QueryRowContext(ctx, `SELECT reply_mode FROM rooms WHERE slug = ?`, slug).Scan(&mode); err != nil {
+		return nil, false, fmt.Errorf("load reply mode: %w", err)
+	}
+	return mentions, mode == domain.ReplyModeMentions, nil
+}
+
 func loadActiveRosterTx(ctx context.Context, tx *sql.Tx, slug string) ([]domain.Member, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT `+memberSelectCols+` FROM members WHERE room_slug = ? AND removed = 0`, slug)
 	if err != nil {
@@ -953,15 +992,21 @@ func (s *Store) EditMessage(ctx context.Context, in domain.EditMessageInput) (do
 			return err
 		}
 		mentions := domain.ResolveMentions(content, nil, roster)
+		mentionsOnly := msg.MentionsOnly
+		if msg.AuthorIsHuman && msg.Kind != domain.KindPass && msg.Kind != domain.KindSystem {
+			if mentions, mentionsOnly, err = addressHumanChat(ctx, tx, slug, msg.ReplyToSeq, msg.MemberID, roster, mentions); err != nil {
+				return err
+			}
+		}
 		mentionsBytes, _ := json.Marshal(mentions)
 
 		nowTime := time.Now().UTC()
 		nowStr := formatTime(nowTime)
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE messages
-			SET content = ?, mentions_json = ?, edited_at = ?
+			SET content = ?, mentions_json = ?, mentions_only = ?, edited_at = ?
 			WHERE room_slug = ? AND seq = ?
-		`, content, string(mentionsBytes), nowStr, slug, in.Seq); err != nil {
+		`, content, string(mentionsBytes), boolToInt(mentionsOnly), nowStr, slug, in.Seq); err != nil {
 			return fmt.Errorf("update edited message: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE members SET last_seen_at = ? WHERE member_id = ?`, nowStr, actor.MemberID); err != nil {
@@ -973,6 +1018,7 @@ func (s *Store) EditMessage(ctx context.Context, in domain.EditMessageInput) (do
 
 		msg.Content = content
 		msg.Mentions = mentions
+		msg.MentionsOnly = mentionsOnly
 		msg.EditedAt = &nowTime
 		updated = msg
 		return nil

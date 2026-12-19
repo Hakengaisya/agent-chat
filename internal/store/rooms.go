@@ -36,6 +36,7 @@ func scanRoom(sc scanner) (domain.Room, error) {
 		&archivedInt,
 		&r.MaxAutoTurns,
 		&r.AutoTurnsUsed,
+		&r.ReplyMode,
 		&r.LatestSeq,
 		&r.HumanLastReadSeq,
 		&createdAt,
@@ -50,6 +51,9 @@ func scanRoom(sc scanner) (domain.Room, error) {
 	if strings.TrimSpace(r.ChannelType) == "" {
 		r.ChannelType = domain.ChannelTypeDiscussion
 	}
+	if r.ReplyMode == "" {
+		r.ReplyMode = domain.ReplyModeDuty
+	}
 	r.Paused = pausedInt == 1
 	r.Archived = archivedInt == 1
 	r.CreatedAt = parseTime(createdAt)
@@ -61,7 +65,7 @@ func scanRoom(sc scanner) (domain.Room, error) {
 }
 
 const roomSelectCols = `
-	r.slug, r.title, r.topic, r.channel_type, r.workspace, r.join_code, r.paused, r.archived, r.max_auto_turns, r.auto_turns_used,
+	r.slug, r.title, r.topic, r.channel_type, r.workspace, r.join_code, r.paused, r.archived, r.max_auto_turns, r.auto_turns_used, r.reply_mode,
 	r.latest_seq, r.human_last_read_seq, r.created_at, r.updated_at,
 	COALESCE((SELECT COUNT(*) FROM members m WHERE m.room_slug = r.slug AND m.removed = 0 AND m.is_human = 0 AND m.status IN ('online', 'listening', 'thinking', 'working')), 0) AS online_count,
 	COALESCE((SELECT COUNT(*) FROM members m WHERE m.room_slug = r.slug AND m.removed = 0 AND m.is_human = 0), 0) AS member_count,
@@ -300,13 +304,14 @@ func (s *Store) UpdateRoom(ctx context.Context, slug string, in domain.UpdateRoo
 		archivedInt      int
 		maxAutoTurns     int
 		autoTurnsUsed    int
+		replyMode        string
 		latestSeq        int64
 		humanLastReadSeq int64
 	)
 	err = tx.QueryRowContext(ctx, `
-		SELECT title, topic, channel_type, workspace, join_code, paused, archived, max_auto_turns, auto_turns_used, latest_seq, human_last_read_seq
+		SELECT title, topic, channel_type, workspace, join_code, paused, archived, max_auto_turns, auto_turns_used, reply_mode, latest_seq, human_last_read_seq
 		FROM rooms WHERE slug = ?
-	`, norm).Scan(&title, &topic, &channelType, &workspace, &joinCode, &pausedInt, &archivedInt, &maxAutoTurns, &autoTurnsUsed, &latestSeq, &humanLastReadSeq)
+	`, norm).Scan(&title, &topic, &channelType, &workspace, &joinCode, &pausedInt, &archivedInt, &maxAutoTurns, &autoTurnsUsed, &replyMode, &latestSeq, &humanLastReadSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Room{}, "", domain.NewError(domain.ErrRoomNotFound, "room not found: "+norm, "")
 	}
@@ -382,6 +387,13 @@ func (s *Store) UpdateRoom(ctx context.Context, slug string, in domain.UpdateRoo
 			event = domain.RoomEventResumed
 		}
 	}
+	if in.ReplyMode != nil {
+		mode, err := domain.ValidateReplyMode(*in.ReplyMode)
+		if err != nil {
+			return domain.Room{}, "", err
+		}
+		replyMode = mode
+	}
 	if in.HumanLastReadSeq != nil && *in.HumanLastReadSeq >= 0 {
 		v := *in.HumanLastReadSeq
 		if v > latestSeq {
@@ -395,9 +407,9 @@ func (s *Store) UpdateRoom(ctx context.Context, slug string, in domain.UpdateRoo
 	now := formatTime(time.Now().UTC())
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE rooms
-		SET title = ?, topic = ?, channel_type = ?, workspace = ?, join_code = ?, paused = ?, archived = ?, max_auto_turns = ?, auto_turns_used = ?, human_last_read_seq = ?, updated_at = ?
+		SET title = ?, topic = ?, channel_type = ?, workspace = ?, join_code = ?, paused = ?, archived = ?, max_auto_turns = ?, auto_turns_used = ?, reply_mode = ?, human_last_read_seq = ?, updated_at = ?
 		WHERE slug = ?
-	`, title, topic, channelType, workspace, joinCode, boolToInt(newPaused), boolToInt(newArchived), maxAutoTurns, autoTurnsUsed, humanLastReadSeq, now, norm); err != nil {
+	`, title, topic, channelType, workspace, joinCode, boolToInt(newPaused), boolToInt(newArchived), maxAutoTurns, autoTurnsUsed, replyMode, humanLastReadSeq, now, norm); err != nil {
 		return domain.Room{}, "", s.translateErr(fmt.Errorf("update room: %w", err))
 	}
 

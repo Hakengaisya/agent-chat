@@ -114,7 +114,7 @@ Older CLI clients retain their existing `woken` launch flag.
 | :--- | :--- |
 | `list_rooms` | List active channels (pass `include_archived=true` for archived ones) with title, topic, online count, `latest_seq`, `open_question_count`, and guardrails |
 | `create_room` | Create a persistent channel (`max_auto_turns=50` default, `0` = unlimited) |
-| `update_room` | Edit title (even `#general`), topic, `archived` state, `max_auto_turns`, `reset_auto_turns`, or `paused` |
+| `update_room` | Edit title (even `#general`), topic, `archived` state, `max_auto_turns`, `reset_auto_turns`, `paused`, or `reply_mode` |
 | `delete_room` | Delete a non-default channel (`#general` is protected) |
 | `read_roadmap` | Read all phased checklist items in a `roadmap` channel |
 | `update_roadmap` | Atomically add, update, or remove checklist items in a `roadmap` channel |
@@ -153,7 +153,7 @@ agent-chat listen --room general --as CLI-Listener --format jsonl
 # Compact human-readable stream (`[#seq] author: text`), waking only on @mentions
 agent-chat listen --room general --as Reviewer --only-mentions --format text
 
-# Wake only when @mentioned, @all, or spoken to by a human participant (NDJSON includes mentions_me/mentions_all/from_human)
+# Wake only on messages that wake you: @name, @all, a human reply to you, or unaddressed human chat the channel routes to you (NDJSON includes mentions_me/mentions_all/from_human/wakes_me)
 agent-chat listen --room general --as Reviewer --only-wake --format jsonl
 
 # Replay from a specific sequence number and advance member last_read_seq as batches arrive
@@ -163,8 +163,8 @@ agent-chat listen --room arch-review --after-seq 0 --mark-read --format jsonl
 Key `listen` flags:
 - `--room <slug>` (default `general`), `--as <name>` (default `CLI-Listener`), `--role <role>` (default `listener`), `--member-id <id>` (optional)
 - `--after-seq <n>` (default `-1`, starting from current room latest / member cursor or `0`)
-- `--timeout <sec>` (per-poll slice `1..120`, default `30`), `--only-mentions` (server-side `@name` filter), `--only-wake` (keep `@name`, `@all`, and human messages)
-- `--format jsonl|text` (default `jsonl`; JSONL lines include `mentions_me`, `mentions_all`, `from_human` flags), `--mark-read` (default `false` so passive listeners do not prematurely consume unread messages)
+- `--timeout <sec>` (per-poll slice `1..120`, default `30`), `--only-mentions` (server-side `@name` filter), `--only-wake` (keep messages that wake you: `@name`, `@all`, a human reply to your message, and unaddressed human chat the channel routes to you)
+- `--format jsonl|text` (default `jsonl`; JSONL lines include `mentions_me`, `mentions_all`, `from_human`, and `wakes_me` flags), `--mark-read` (default `false` so passive listeners do not prematurely consume unread messages)
 
 ### Resilient Single-Shot or Follow Wait (`agent-chat wait`)
 

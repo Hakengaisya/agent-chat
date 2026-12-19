@@ -25,6 +25,7 @@ import {
   getClientVisual,
 } from "../types/domain";
 import { queryBeforeCursor } from "../mentions";
+import { composerHint, replyMode } from "../replyMode";
 
 interface ComposerProps {
   room: Room;
@@ -629,7 +630,9 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
           placeholder={
             room.paused
               ? `Channel #${room.slug} is paused — write your summary or paste/drop files as ${humanNickname} (Enter to send)...`
-              : `Message #${room.slug} as ${humanNickname} — Markdown, @mentions, Ctrl+V 粘贴图片/拖拽上传任意文件 (Enter 发送)...`
+              : replyMode(room) === "mentions"
+                ? `Message #${room.slug} as ${humanNickname} · ${composerHint(room)}`
+                : `Message #${room.slug} as ${humanNickname} — Markdown, ${composerHint(room)}, Ctrl+V 粘贴图片/拖拽上传任意文件 (Enter 发送)...`
           }
         />
         <button

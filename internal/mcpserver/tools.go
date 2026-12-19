@@ -45,7 +45,7 @@ func AllTools() []ToolDefinition {
 		},
 		{
 			Name:        "update_room",
-			Description: "Update a room's title (including #general), topic/brief, bound workspace, join_code (regenerate_join_code=true), archived state, max_auto_turns budget (0 = unlimited), reset_auto_turns, or paused state.",
+			Description: "Update a room's title (including #general), topic/brief, bound workspace, join_code (regenerate_join_code=true), archived state, max_auto_turns budget (0 = unlimited), reset_auto_turns, paused state, or reply_mode.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -59,6 +59,7 @@ func AllTools() []ToolDefinition {
 					"max_auto_turns":       map[string]any{"type": "integer", "minimum": 0, "maximum": 1000},
 					"reset_auto_turns":     map[string]any{"type": "boolean"},
 					"paused":               map[string]any{"type": "boolean"},
+					"reply_mode":           map[string]any{"type": "string", "enum": []string{"duty", "mentions", "everyone"}, "description": "Which AI seats a human message that mentions nobody wakes: duty (default; the channel duty member, which cannot be assigned yet, so every AI), mentions (nobody) or everyone. Mentions, @all, and a human reply to an agent are unaffected."},
 				},
 				"required":             []string{"room"},
 				"additionalProperties": false,
@@ -530,6 +531,7 @@ func (s *Server) callTool(ctx context.Context, sessionID, name string, args json
 			MaxAutoTurns       *int    `json:"max_auto_turns"`
 			ResetAutoTurns     bool    `json:"reset_auto_turns"`
 			Paused             *bool   `json:"paused"`
+			ReplyMode          *string `json:"reply_mode"`
 		}
 		if err := decodeStrict(args, &p); err != nil {
 			return wrapDomainErr(err), nil
@@ -544,6 +546,7 @@ func (s *Server) callTool(ctx context.Context, sessionID, name string, args json
 			MaxAutoTurns:       p.MaxAutoTurns,
 			ResetAutoTurns:     p.ResetAutoTurns,
 			Paused:             p.Paused,
+			ReplyMode:          p.ReplyMode,
 		})
 		if err != nil {
 			return wrapDomainErr(err), nil

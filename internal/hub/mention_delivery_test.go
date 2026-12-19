@@ -166,3 +166,85 @@ func TestReadAndMarkReadEmitMemberUpdatedOnlyWhenCursorAdvances(t *testing.T) {
 		t.Fatalf("expected 0 duplicate member.updated events, got %d", n)
 	}
 }
+
+func TestReadMessagesSetsWakesMeAndHumanReplyWarnsOfflineTarget(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "agent-chat.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	svc := hub.NewService(st)
+
+	offlineBot, err := svc.JoinRoom(ctx, domain.JoinRoomInput{Room: "general", AgentName: "OfflineBot", ClientType: "codex"})
+	if err != nil {
+		t.Fatalf("join OfflineBot: %v", err)
+	}
+	peer, err := svc.JoinRoom(ctx, domain.JoinRoomInput{Room: "general", AgentName: "PeerBot", ClientType: "codex"})
+	if err != nil {
+		t.Fatalf("join PeerBot: %v", err)
+	}
+	botMsg, err := svc.PostMessage(ctx, domain.PostMessageInput{
+		Room:     "general",
+		MemberID: offlineBot.Member.MemberID,
+		Content:  "Status update",
+	})
+	if err != nil {
+		t.Fatalf("bot post: %v", err)
+	}
+	if _, err := svc.SetStatus(ctx, "general", offlineBot.Member.MemberID, domain.StatusOffline); err != nil {
+		t.Fatalf("offline OfflineBot: %v", err)
+	}
+
+	mentionsMode := domain.ReplyModeMentions
+	if _, err := svc.UpdateRoom(ctx, "general", domain.UpdateRoomInput{ReplyMode: &mentionsMode}); err != nil {
+		t.Fatalf("set mentions mode: %v", err)
+	}
+
+	quiet, err := svc.PostHumanMessage(ctx, "general", "Owner", "Just a note", domain.KindChat, nil, nil, "", "", nil)
+	if err != nil {
+		t.Fatalf("quiet human post: %v", err)
+	}
+	if !quiet.Message.MentionsOnly {
+		t.Fatalf("expected mentions_only=true, got %+v", quiet.Message)
+	}
+	if len(quiet.DeliveryWarnings) != 0 {
+		t.Fatalf("expected no delivery warnings for quiet post, got %+v", quiet.DeliveryWarnings)
+	}
+
+	replySeq := botMsg.Message.Seq
+	reply, err := svc.PostHumanMessage(ctx, "general", "Owner", "Please follow up", domain.KindChat, &replySeq, nil, "", "", nil)
+	if err != nil {
+		t.Fatalf("human reply post: %v", err)
+	}
+	if len(reply.Message.Mentions) != 1 || reply.Message.Mentions[0] != offlineBot.Member.MemberID {
+		t.Fatalf("expected reply to mention OfflineBot, got %+v", reply.Message.Mentions)
+	}
+	if len(reply.DeliveryWarnings) != 1 || reply.DeliveryWarnings[0].MemberID != offlineBot.Member.MemberID || reply.DeliveryWarnings[0].State != "offline_undelivered" {
+		t.Fatalf("expected offline_undelivered warning for OfflineBot, got %+v", reply.DeliveryWarnings)
+	}
+
+	// ReadMessages populates wakes_me even without mark_read.
+	for _, tc := range []struct {
+		seat domain.Member
+		want []bool
+	}{
+		{offlineBot.Member, []bool{false, true}},
+		{peer.Member, []bool{false, false}},
+	} {
+		read, err := svc.ReadMessages(ctx, domain.ReadMessagesInput{
+			Room:     "general",
+			MemberID: tc.seat.MemberID,
+			AfterSeq: botMsg.Message.Seq,
+			MarkRead: false,
+		})
+		if err != nil || len(read.Messages) != len(tc.want) {
+			t.Fatalf("%s read: %+v err=%v", tc.seat.DisplayName, read.Messages, err)
+		}
+		for i, m := range read.Messages {
+			if m.WakesMe == nil || *m.WakesMe != tc.want[i] {
+				t.Fatalf("%s #%d wakes_me=%v, want %v", tc.seat.DisplayName, m.Seq, m.WakesMe, tc.want[i])
+			}
+		}
+	}
+}

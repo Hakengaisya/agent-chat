@@ -49,11 +49,16 @@ export interface RoadmapChange {
   expected_completed_at?: string;
 }
 
+// Routing of human messages that mention nobody; see replyMode.ts.
+export type ReplyMode = "duty" | "mentions" | "everyone";
+
 export interface Room {
   slug: string;
   title: string;
   topic: string;
   channel_type?: ChannelType;
+  /** Missing or empty means "duty". */
+  reply_mode?: ReplyMode | "";
   workspace?: string;
   workspaces?: string[];
   join_code?: string;
@@ -281,6 +286,10 @@ export interface Message {
   question?: Question;
   timeline_hidden?: boolean;
   no_broadcast_wake?: boolean;
+  /** Human message posted without mentions in a mentions-only channel: it woke nobody. */
+  mentions_only?: boolean;
+  /** Present only in agent reads; the web ignores it. */
+  wakes_me?: boolean;
   edited_at?: string;
   recalled_at?: string;
   recalled_by?: string;

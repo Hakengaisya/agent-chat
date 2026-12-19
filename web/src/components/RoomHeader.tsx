@@ -5,6 +5,7 @@ import {
   AtSign,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   Download,
   FolderGit2,
@@ -20,7 +21,8 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { type Room, buildQuickJoinCommand } from "../types/domain";
+import { type ReplyMode, type Room, buildQuickJoinCommand } from "../types/domain";
+import { replyMode, replyModeText, replyModes } from "../replyMode";
 
 interface RoomHeaderProps {
   room: Room;
@@ -35,6 +37,7 @@ interface RoomHeaderProps {
   onReplayMentions: () => void;
   onTogglePause: () => Promise<void>;
   onToggleArchive: () => Promise<void>;
+  onUpdateReplyMode: (mode: ReplyMode) => Promise<void>;
   onResetTurns: () => Promise<void>;
   onUpdateTurnLimit: (limit: number) => Promise<void>;
   onUpdateTitle: (title: string) => Promise<void>;
@@ -45,6 +48,87 @@ interface RoomHeaderProps {
   onOpenChannelSettings: () => void;
   onOpenMobileMembers: () => void;
   onNotify: (msg: string) => void;
+}
+
+function ReplyModeControl({
+  room,
+  save,
+}: {
+  room: Room;
+  save: (mode: ReplyMode) => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  // Keep the chosen mode visible while saving; once settled, the room's saved value applies again
+  // so a failed request reverts automatically.
+  const [saving, setSaving] = useState<ReplyMode>();
+  const mode = saving ?? replyMode(room);
+  const { label, hint } = replyModeText[mode];
+
+  useEffect(() => {
+    setOpen(false);
+  }, [room.slug]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [open]);
+
+  const choose = async (next: ReplyMode) => {
+    setOpen(false);
+    if (next === mode) return;
+    setSaving(next);
+    await save(next);
+    setSaving(undefined);
+  };
+
+  return (
+    <div className="reply-mode">
+      <button
+        type="button"
+        className="btn reply-mode-btn"
+        title={hint}
+        disabled={Boolean(saving)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`Unaddressed messages: ${label}`}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="reply-mode-caption">Unaddressed:</span>
+        <span>{label}</span>
+        <ChevronDown size={12} />
+      </button>
+      {open && (
+        <>
+          <button
+            type="button"
+            className="reply-mode-cover"
+            aria-label="Dismiss menu"
+            onClick={() => setOpen(false)}
+          />
+          <div className="reply-mode-menu" role="menu" aria-label="Unaddressed messages">
+            {replyModes.map((m) => (
+              <button
+                key={m}
+                type="button"
+                role="menuitemradio"
+                aria-checked={m === mode}
+                onClick={() => void choose(m)}
+              >
+                <strong>{replyModeText[m].label}</strong>
+                <small>{replyModeText[m].hint}</small>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
 }
 
 export const RoomHeader: React.FC<RoomHeaderProps> = React.memo(({
@@ -60,6 +144,7 @@ export const RoomHeader: React.FC<RoomHeaderProps> = React.memo(({
   onReplayMentions,
   onTogglePause,
   onToggleArchive,
+  onUpdateReplyMode,
   onResetTurns,
   onUpdateTurnLimit,
   onUpdateTitle,
@@ -388,6 +473,8 @@ export const RoomHeader: React.FC<RoomHeaderProps> = React.memo(({
                 <CheckCircle2 size={14} />
                 <span className="tabular">Decisions ({decisionCount})</span>
               </button>
+
+              <ReplyModeControl room={room} save={onUpdateReplyMode} />
 
               <button
                 type="button"

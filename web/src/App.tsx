@@ -17,6 +17,7 @@ import {
   type Question,
   type QuestionItemAnswer,
   type RoadmapItem,
+  type ReplyMode,
   type Room,
   type ServerMeta,
   type ThemeMode,
@@ -37,6 +38,7 @@ import { ChannelsSettingsModal, type RoomSettingsPatch } from "./components/Chan
 import { UpdateModal } from "./components/UpdateModal";
 import { TokenGateModal } from "./components/TokenGateModal";
 import { applyRoomDeleted, canDeleteRoom } from "./channelDelete";
+import { replyMode, replyModeText } from "./replyMode";
 
 function upsertRoom(rooms: Room[], updated: Room): Room[] {
   const idx = rooms.findIndex((r) => r.slug === updated.slug);
@@ -973,6 +975,16 @@ export const App: React.FC = () => {
     }
   }, [activeRoom.slug, activeRoom.archived, notify]);
 
+  const handleReplyMode = useCallback(async (reply_mode: ReplyMode) => {
+    try {
+      const updated = await api.updateRoom(activeRoom.slug, { reply_mode });
+      setRooms((prev) => upsertRoom(prev, updated));
+      notify(`Unaddressed messages in #${updated.slug}: ${replyModeText[replyMode(updated)].label}`);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : "Failed to change unaddressed messages");
+    }
+  }, [activeRoom.slug, notify]);
+
   const handleResetTurns = useCallback(async () => {
     try {
       const updated = await api.updateRoom(activeRoom.slug, { reset_auto_turns: true });
@@ -1387,6 +1399,7 @@ export const App: React.FC = () => {
           onReplayMentions={handleReplayMentions}
           onTogglePause={handleTogglePause}
           onToggleArchive={handleToggleArchive}
+          onUpdateReplyMode={handleReplyMode}
           onResetTurns={handleResetTurns}
           onUpdateTurnLimit={handleUpdateTurnLimit}
           onUpdateTitle={handleUpdateTitle}

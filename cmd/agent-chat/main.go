@@ -996,7 +996,7 @@ func addStreamFlags(fs *flag.FlagSet, opts *streamOptions, defaultAs, defaultRol
 	fs.Int64Var(&opts.AfterSeq, "after-seq", defaultAfterSeq, "Wait for messages with seq > after-seq (-1 uses current latest/cursor)")
 	fs.IntVar(&opts.TimeoutSec, "timeout", domain.DefaultWaitTimeoutSec, "Per-poll timeout in seconds (1..120)")
 	fs.BoolVar(&opts.OnlyMentions, "only-mentions", false, "Only wake on mentions or @all")
-	fs.BoolVar(&opts.OnlyWake, "only-wake", false, "Only output messages with mentions_me, mentions_all, or from_human")
+	fs.BoolVar(&opts.OnlyWake, "only-wake", false, "Only output messages that wake you (wakes_me): mentions, @all, human replies to you, or unaddressed human chat the channel routes to you")
 	fs.StringVar(&opts.Format, "format", defaultFormat, "Output format")
 }
 
@@ -1061,6 +1061,7 @@ type streamLine struct {
 	MentionsMe  bool `json:"mentions_me"`
 	MentionsAll bool `json:"mentions_all"`
 	FromHuman   bool `json:"from_human"`
+	WakesMe     bool `json:"wakes_me"`
 }
 
 func classifyStreamMessage(msg domain.Message, memberID, asName string) streamLine {
@@ -1075,6 +1076,7 @@ func classifyStreamMessage(msg domain.Message, memberID, asName string) streamLi
 		MentionsMe:  sum.MentionsMember,
 		MentionsAll: sum.MentionsAll,
 		FromHuman:   msg.AuthorIsHuman,
+		WakesMe:     domain.MessageWakesMember(msg, target),
 	}
 }
 
