@@ -386,7 +386,24 @@ try {
     false,
   );
   console.log("PASS: isMessageMentioningHuman matches human_id, @all, and renamed nickname prefixes");
-  console.log(`All ${cases.length + 6} Web UI verification cases passed.`);
+  const featuresMod = await server.ssrLoadModule("/src/markdownFeatures.ts");
+  const markdownFeatures = featuresMod.markdownFeatures as (text: string) => {
+    equations: boolean;
+    code: boolean;
+  };
+  for (const plain of ["Status update", "Charge $9", "Use `inline code`", "```\ntext\n```", "```mermaid\ngraph LR\n```"]) {
+    assert.deepEqual(markdownFeatures(plain), { equations: false, code: false });
+  }
+  for (const math of ["$x$", "$$\ny\n$$", "~~~math\n2^3\n~~~"]) {
+    assert.deepEqual(markdownFeatures(math), { equations: true, code: false });
+  }
+  for (const code of ["```python\nprint(1)\n```", "> ~~~ js\n> const x = 1\n> ~~~"]) {
+    assert.deepEqual(markdownFeatures(code), { equations: false, code: true });
+  }
+  assert.deepEqual(markdownFeatures("$a + b$\n```go\nreturn\n```"), { equations: true, code: true });
+  console.log("PASS: markdownFeatures detects equations and highlighted code blocks on demand");
+
+  console.log(`All ${cases.length + 7} Web UI verification cases passed.`);
 } finally {
   await server.close();
 }
