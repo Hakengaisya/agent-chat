@@ -474,7 +474,7 @@ export const RoomHeader: React.FC<RoomHeaderProps> = React.memo(({
                 <span className="tabular">Decisions ({decisionCount})</span>
               </button>
 
-              <ReplyModeControl room={room} save={onUpdateReplyMode} />
+              <ReplyModeControl key={room.slug} room={room} save={onUpdateReplyMode} />
 
               <button
                 type="button"
