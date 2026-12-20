@@ -163,6 +163,28 @@ func envOr(keys []string, fallback string) string {
 	return fallback
 }
 
+// resolveTokenFlag applies the environment bearer token only after parsing so
+// Go's flag package never prints the secret value as a flag default in help or error output.
+func resolveTokenFlag(fs *flag.FlagSet, dst *string) {
+	explicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "token" {
+			explicit = true
+		}
+	})
+	if !explicit {
+		*dst = envOr(profile.Current.EnvKeys("TOKEN"), "")
+	}
+}
+
+func parseTokenFlags(fs *flag.FlagSet, args []string, token *string) error {
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	resolveTokenFlag(fs, token)
+	return nil
+}
+
 func splitCSV(raw string) []string {
 	if strings.TrimSpace(raw) == "" {
 		return nil
@@ -180,11 +202,11 @@ func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	addr := fs.String("addr", envOr(profile.Current.EnvKeys("ADDR"), bridge.DefaultAddr), "HTTP listen address (loopback recommended)")
 	dbPath := fs.String("db", bridge.DefaultDBPath(), "SQLite database path")
-	token := fs.String("token", envOr(profile.Current.EnvKeys("TOKEN"), ""), "Optional bearer token for API/MCP/WebSocket")
+	token := fs.String("token", "", "Optional bearer token for API/MCP/WebSocket")
 	allowNonLoopback := fs.Bool("allow-non-loopback", false, "Allow binding and requests from non-loopback hosts")
 	allowedOriginsRaw := fs.String("allowed-origins", envOr(profile.Current.EnvKeys("ALLOWED_ORIGINS"), ""), "Comma-separated Origin patterns allowed when --allow-non-loopback is set")
 	openBrowser := fs.Bool("open", false, "Open the Web UI in your default browser on startup")
-	if err := fs.Parse(args); err != nil {
+	if err := parseTokenFlags(fs, args, token); err != nil {
 		return err
 	}
 	allowedOrigins := splitCSV(*allowedOriginsRaw)
@@ -313,10 +335,10 @@ func restartArgs(args []string) []string {
 func runMCPStdio(args []string) error {
 	fs := flag.NewFlagSet("mcp-stdio", flag.ContinueOnError)
 	hubURL := fs.String("hub", envOr(profile.Current.EnvKeys("HUB"), bridge.DefaultHubURL), profile.Current.AppName+" Hub base URL")
-	token := fs.String("token", envOr(profile.Current.EnvKeys("TOKEN"), ""), "Optional bearer token")
+	token := fs.String("token", "", "Optional bearer token")
 	autoStart := fs.Bool("auto-start", false, "Automatically start a local detached Hub daemon if unreachable")
 	dbPath := fs.String("db", envOr(profile.Current.EnvKeys("DB"), ""), "Optional DB path forwarded when --auto-start launches Hub")
-	if err := fs.Parse(args); err != nil {
+	if err := parseTokenFlags(fs, args, token); err != nil {
 		return err
 	}
 
@@ -407,7 +429,7 @@ func runRooms(args []string) error {
 
 	fs := flag.NewFlagSet("rooms "+action, flag.ContinueOnError)
 	hubURL := fs.String("hub", envOr(profile.Current.EnvKeys("HUB"), bridge.DefaultHubURL), "Hub base URL")
-	token := fs.String("token", envOr(profile.Current.EnvKeys("TOKEN"), ""), "Bearer token")
+	token := fs.String("token", "", "Bearer token")
 	jsonOut := fs.Bool("json", false, "Output raw JSON")
 
 	slug := fs.String("slug", "", "Room slug")
@@ -420,7 +442,7 @@ func runRooms(args []string) error {
 	maxTurns := fs.Int("max-auto-turns", domain.DefaultMaxAutoTurns, "Max consecutive AI turns (for create)")
 	includeArchived := fs.Bool("include-archived", false, "Include archived rooms (for list)")
 	yes := fs.Bool("yes", false, "Confirm permanent room deletion (for delete)")
-	if err := fs.Parse(args); err != nil {
+	if err := parseTokenFlags(fs, args, token); err != nil {
 		return err
 	}
 
@@ -581,7 +603,7 @@ func runRooms(args []string) error {
 func runJoin(args []string) error {
 	fs := flag.NewFlagSet("join", flag.ContinueOnError)
 	hubURL := fs.String("hub", envOr(profile.Current.EnvKeys("HUB"), bridge.DefaultHubURL), "Hub base URL")
-	token := fs.String("token", envOr(profile.Current.EnvKeys("TOKEN"), ""), "Bearer token")
+	token := fs.String("token", "", "Bearer token")
 	room := fs.String("room", "", "Target room slug (optional when --join-code is provided)")
 	joinCode := fs.String("join-code", "", "Short room join code (e.g. K7M2P9)")
 	codeAlias := fs.String("code", "", "Alias for --join-code")
@@ -594,7 +616,7 @@ func runJoin(args []string) error {
 	autoWake := fs.Bool("auto-wake", false, "Enable Hub post-turn session auto-resume (codex/claude-code/antigravity with real --conversation-ref)")
 	force := fs.Bool("force", false, "Bypass workspace mismatch guard")
 	contextLimit := fs.Int("context-limit", 20, "Recent messages to return (1-100)")
-	if err := fs.Parse(args); err != nil {
+	if err := parseTokenFlags(fs, args, token); err != nil {
 		return err
 	}
 	if strings.TrimSpace(*asName) == "" {
@@ -641,12 +663,12 @@ func runJoin(args []string) error {
 func runWake(args []string) error {
 	fs := flag.NewFlagSet("wake", flag.ContinueOnError)
 	hubURL := fs.String("hub", envOr(profile.Current.EnvKeys("HUB"), bridge.DefaultHubURL), "Hub base URL")
-	token := fs.String("token", envOr(profile.Current.EnvKeys("TOKEN"), ""), "Bearer token")
+	token := fs.String("token", "", "Bearer token")
 	room := fs.String("room", "", "Room slug")
 	memberID := fs.String("member-id", "", "Target AI member_id")
 	reason := fs.String("reason", "", "Optional wake reason included in the resume prompt")
 	force := fs.Bool("force", false, "Bypass cooldown/active-status check")
-	if err := fs.Parse(args); err != nil {
+	if err := parseTokenFlags(fs, args, token); err != nil {
 		return err
 	}
 	if strings.TrimSpace(*room) == "" || strings.TrimSpace(*memberID) == "" {
@@ -670,11 +692,11 @@ func runWake(args []string) error {
 func runSetStatus(args []string) error {
 	fs := flag.NewFlagSet("set-status", flag.ContinueOnError)
 	hubURL := fs.String("hub", envOr(profile.Current.EnvKeys("HUB"), bridge.DefaultHubURL), "Hub base URL")
-	token := fs.String("token", envOr(profile.Current.EnvKeys("TOKEN"), ""), "Bearer token")
+	token := fs.String("token", "", "Bearer token")
 	room := fs.String("room", domain.DefaultRoomSlug, "Room slug")
 	memberID := fs.String("member-id", "", "Target AI member_id")
 	status := fs.String("status", "", "Status: online|listening|thinking|working|idle|offline")
-	if err := fs.Parse(args); err != nil {
+	if err := parseTokenFlags(fs, args, token); err != nil {
 		return err
 	}
 	if strings.TrimSpace(*memberID) == "" || strings.TrimSpace(*status) == "" {
@@ -693,7 +715,7 @@ func runSetStatus(args []string) error {
 func runInvite(args []string) error {
 	fs := flag.NewFlagSet("invite", flag.ContinueOnError)
 	hubURL := fs.String("hub", envOr(profile.Current.EnvKeys("HUB"), bridge.DefaultHubURL), "Hub base URL")
-	token := fs.String("token", envOr(profile.Current.EnvKeys("TOKEN"), ""), "Bearer token")
+	token := fs.String("token", "", "Bearer token")
 	room := fs.String("room", domain.DefaultRoomSlug, "Room slug")
 	agentName := fs.String("agent", "", "Target agent name")
 	role := fs.String("role", "", "Optional role")
@@ -701,7 +723,7 @@ func runInvite(args []string) error {
 	workspace := fs.String("workspace", "", "Workspace directory")
 	message := fs.String("message", "", "Optional invite message/brief")
 	spawn := fs.Bool("spawn", false, "Immediately launch the local CLI harness into the room")
-	if err := fs.Parse(args); err != nil {
+	if err := parseTokenFlags(fs, args, token); err != nil {
 		return err
 	}
 	if strings.TrimSpace(*agentName) == "" {
@@ -744,7 +766,7 @@ func (m *multiStringFlag) Set(val string) error {
 func runSend(args []string) error {
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	hubURL := fs.String("hub", envOr(profile.Current.EnvKeys("HUB"), bridge.DefaultHubURL), "Hub base URL")
-	token := fs.String("token", envOr(profile.Current.EnvKeys("TOKEN"), ""), "Bearer token")
+	token := fs.String("token", "", "Bearer token")
 	room := fs.String("room", domain.DefaultRoomSlug, "Room slug")
 	asName := fs.String("as", "CLI-Agent", "Display name")
 	role := fs.String("role", "cli", "Role label when auto-joining")
@@ -761,7 +783,7 @@ func runSend(args []string) error {
 	abortIfHuman := fs.Bool("abort-if-human", false, "Abort posting only if a human interjected after expected-last-seq")
 	var attachPaths multiStringFlag
 	fs.Var(&attachPaths, "attach", "Local file path to upload and attach (repeatable)")
-	if err := fs.Parse(args); err != nil {
+	if err := parseTokenFlags(fs, args, token); err != nil {
 		return err
 	}
 
@@ -830,7 +852,7 @@ func runSend(args []string) error {
 func runAsk(args []string) error {
 	fs := flag.NewFlagSet("ask", flag.ContinueOnError)
 	hubURL := fs.String("hub", envOr(profile.Current.EnvKeys("HUB"), bridge.DefaultHubURL), "Hub base URL")
-	token := fs.String("token", envOr(profile.Current.EnvKeys("TOKEN"), ""), "Bearer token")
+	token := fs.String("token", "", "Bearer token")
 	room := fs.String("room", domain.DefaultRoomSlug, "Room slug")
 	asName := fs.String("as", "CLI-Agent", "Display name")
 	memberID := fs.String("member-id", "", "Existing member_id (optional)")
@@ -849,7 +871,7 @@ func runAsk(args []string) error {
 	timeoutSec := fs.Int("timeout", domain.DefaultAskTimeoutSec, "Wait timeout in seconds when --wait is set (5..300)")
 	listOnly := fs.Bool("list", false, "List questionnaires in the room instead of creating one")
 	statusFilter := fs.String("status", "open", "Status filter for --list: open|answered|cancelled|all")
-	if err := fs.Parse(args); err != nil {
+	if err := parseTokenFlags(fs, args, token); err != nil {
 		return err
 	}
 
@@ -988,7 +1010,7 @@ type streamOptions struct {
 
 func addStreamFlags(fs *flag.FlagSet, opts *streamOptions, defaultAs, defaultRole string, defaultAfterSeq int64, defaultFormat string) {
 	fs.StringVar(&opts.HubURL, "hub", envOr(profile.Current.EnvKeys("HUB"), bridge.DefaultHubURL), "Hub base URL")
-	fs.StringVar(&opts.Token, "token", envOr(profile.Current.EnvKeys("TOKEN"), ""), "Bearer token")
+	fs.StringVar(&opts.Token, "token", "", "Bearer token")
 	fs.StringVar(&opts.Room, "room", domain.DefaultRoomSlug, "Room slug")
 	fs.StringVar(&opts.AsName, "as", defaultAs, "Display name")
 	fs.StringVar(&opts.Role, "role", defaultRole, "Role label when auto-joining")
@@ -1006,7 +1028,7 @@ func runWait(args []string) error {
 	addStreamFlags(fs, &opts, "CLI-Agent", "cli", 0, "")
 	fs.BoolVar(&opts.Follow, "follow", false, "Keep streaming messages continuously across polls and Hub restarts")
 	fs.BoolVar(&opts.UntilWake, "until-wake", false, "Keep waiting across idle polls and Hub restarts until a matching message or room event arrives, then exit 0")
-	if err := fs.Parse(args); err != nil {
+	if err := parseTokenFlags(fs, args, &opts.Token); err != nil {
 		return err
 	}
 	if opts.Format == "" {
@@ -1038,7 +1060,7 @@ func runListen(args []string) error {
 	fs := flag.NewFlagSet("listen", flag.ContinueOnError)
 	addStreamFlags(fs, &opts, "CLI-Listener", "listener", -1, "jsonl")
 	fs.BoolVar(&opts.MarkRead, "mark-read", false, "Advance member last_read_seq as messages arrive")
-	if err := fs.Parse(args); err != nil {
+	if err := parseTokenFlags(fs, args, &opts.Token); err != nil {
 		return err
 	}
 	switch opts.Format {
@@ -1551,14 +1573,14 @@ func runWaitStream(ctx context.Context, opts streamOptions) error {
 func runRead(args []string) error {
 	fs := flag.NewFlagSet("read", flag.ContinueOnError)
 	hubURL := fs.String("hub", envOr(profile.Current.EnvKeys("HUB"), bridge.DefaultHubURL), "Hub base URL")
-	token := fs.String("token", envOr(profile.Current.EnvKeys("TOKEN"), ""), "Bearer token")
+	token := fs.String("token", "", "Bearer token")
 	room := fs.String("room", domain.DefaultRoomSlug, "Room slug")
 	memberID := fs.String("member-id", "", "Optional member_id to resume from saved last_read_seq")
 	afterSeq := fs.Int64("after-seq", -1, "Read messages with seq > after-seq (omit to use member-id cursor or 0)")
 	limit := fs.Int("limit", 50, "Max messages")
 	includePasses := fs.Bool("include-passes", false, "Include pass events")
 	markRead := fs.Bool("mark-read", false, "Advance member-id last_read_seq cursor")
-	if err := fs.Parse(args); err != nil {
+	if err := parseTokenFlags(fs, args, token); err != nil {
 		return err
 	}
 
@@ -1585,7 +1607,7 @@ func runRead(args []string) error {
 func runSearch(args []string) error {
 	fs := flag.NewFlagSet("search", flag.ContinueOnError)
 	hubURL := fs.String("hub", envOr(profile.Current.EnvKeys("HUB"), bridge.DefaultHubURL), "Hub base URL")
-	token := fs.String("token", envOr(profile.Current.EnvKeys("TOKEN"), ""), "Bearer token")
+	token := fs.String("token", "", "Bearer token")
 	room := fs.String("room", "", "Optional room slug")
 	commitSHA := fs.String("commit", "", "Commit SHA or prefix")
 	query := fs.String("q", "", "Substring query")
@@ -1594,7 +1616,7 @@ func runSearch(args []string) error {
 	author := fs.String("author", "", "Author substring")
 	onlyDecisions := fs.Bool("decisions", false, "Only pinned decisions")
 	limit := fs.Int("limit", 50, "Max results")
-	if err := fs.Parse(args); err != nil {
+	if err := parseTokenFlags(fs, args, token); err != nil {
 		return err
 	}
 
@@ -1620,9 +1642,9 @@ func runSearch(args []string) error {
 func runWho(args []string) error {
 	fs := flag.NewFlagSet("who", flag.ContinueOnError)
 	hubURL := fs.String("hub", envOr(profile.Current.EnvKeys("HUB"), bridge.DefaultHubURL), "Hub base URL")
-	token := fs.String("token", envOr(profile.Current.EnvKeys("TOKEN"), ""), "Bearer token")
+	token := fs.String("token", "", "Bearer token")
 	room := fs.String("room", domain.DefaultRoomSlug, "Room slug")
-	if err := fs.Parse(args); err != nil {
+	if err := parseTokenFlags(fs, args, token); err != nil {
 		return err
 	}
 
@@ -1639,7 +1661,7 @@ func runWho(args []string) error {
 func runGCAttachments(args []string) error {
 	fs := flag.NewFlagSet("gc-attachments", flag.ContinueOnError)
 	hubURL := fs.String("hub", envOr(profile.Current.EnvKeys("HUB"), bridge.DefaultHubURL), "Hub base URL")
-	token := fs.String("token", envOr(profile.Current.EnvKeys("TOKEN"), ""), "Bearer token")
+	token := fs.String("token", "", "Bearer token")
 	dbPath := fs.String("db", "", "Optional direct SQLite path (for offline maintenance when Hub is not running)")
 	room := fs.String("room", "", "Optional room slug filter")
 	archivedOnly := fs.Bool("archived-only", false, "Clean attachments belonging to archived rooms")
@@ -1648,7 +1670,7 @@ func runGCAttachments(args []string) error {
 	olderThanDays := fs.Int("older-than-days", 0, "Only clean attachments older than N days")
 	graceMinutes := fs.Int("grace-minutes", 60, "Safety grace window in minutes for unreferenced uploads and orphan disk files")
 	dryRun := fs.Bool("dry-run", false, "Report matching attachments without modifying SQLite or disk")
-	if err := fs.Parse(args); err != nil {
+	if err := parseTokenFlags(fs, args, token); err != nil {
 		return err
 	}
 
