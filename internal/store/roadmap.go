@@ -145,7 +145,7 @@ func roadmapItems(ctx context.Context, q roadmapQueryer, slug string) ([]domain.
 		       completed_at, archived_at, rework_count, completions_json
 		FROM roadmap_items
 		WHERE room_slug = ?
-		ORDER BY position ASC
+		ORDER BY position ASC, id ASC
 	`, slug)
 	if err != nil {
 		return nil, fmt.Errorf("query roadmap items: %w", err)
@@ -314,8 +314,8 @@ func applyRoadmapChange(ctx context.Context, tx *sql.Tx, slug, actor, actorKey s
 	if op != "undo" && c.ExpectedCompletedAt != nil {
 		return domain.NewError(domain.ErrInvalidArgument, "expected_completed_at is only valid with op=undo.", "")
 	}
-	if op != "move" && (c.BeforeID != nil || c.AfterID != nil || c.Position != nil || c.ExpectedUpdatedAt != nil) {
-		return domain.NewError(domain.ErrInvalidArgument, "before_id, after_id, position, and expected_updated_at are only valid with op=move.", "")
+	if op != "move" && (c.BeforeID != nil || c.AfterID != nil || c.Position != nil || c.ExpectedUpdatedAt != nil || c.ExpectedOrder != nil) {
+		return domain.NewError(domain.ErrInvalidArgument, "before_id, after_id, position, expected_updated_at, and expected_order are only valid with op=move.", "")
 	}
 	phase, err := validateOpt(c.Phase, "phase", 0, 80)
 	if err != nil {
@@ -575,9 +575,6 @@ func applyRoadmapMove(
 	if c.BeforeID != nil {
 		selectorCount++
 		beforeID = strings.TrimSpace(*c.BeforeID)
-		if beforeID == "" {
-			return domain.NewError(domain.ErrInvalidArgument, "before_id cannot be empty.", "")
-		}
 		if beforeID == id {
 			return domain.NewError(domain.ErrInvalidArgument, "A roadmap item cannot be moved relative to itself.", "")
 		}
@@ -665,6 +662,16 @@ func applyRoadmapMove(
 			return domain.NewError(domain.ErrConflict, "This roadmap item changed elsewhere. Reload and try again.", "")
 		}
 	}
+	if c.ExpectedOrder != nil {
+		if len(c.ExpectedOrder) != len(active) {
+			return domain.NewError(domain.ErrConflict, "The roadmap order changed elsewhere. Reload and try again.", "")
+		}
+		for i, wantID := range c.ExpectedOrder {
+			if strings.TrimSpace(wantID) != active[i].id {
+				return domain.NewError(domain.ErrConflict, "The roadmap order changed elsewhere. Reload and try again.", "")
+			}
+		}
+	}
 
 	// Flatten active items by current visual phase order so interleaved legacy positions stay grouped.
 	var phaseOrder []string
@@ -675,13 +682,18 @@ func applyRoadmapMove(
 		}
 		phaseBuckets[row.phase] = append(phaseBuckets[row.phase], row)
 	}
-	remaining := make([]roadmapOrderRow, 0, len(active)-1)
+	visualActive := make([]roadmapOrderRow, 0, len(active))
 	for _, ph := range phaseOrder {
-		for _, row := range phaseBuckets[ph] {
-			if row.id != id {
-				remaining = append(remaining, row)
-			}
+		visualActive = append(visualActive, phaseBuckets[ph]...)
+	}
+	targetVisualIdx := -1
+	remaining := make([]roadmapOrderRow, 0, len(visualActive)-1)
+	for i, row := range visualActive {
+		if row.id == id {
+			targetVisualIdx = i
+			continue
 		}
+		remaining = append(remaining, row)
 	}
 
 	newPhase := target.phase
@@ -698,12 +710,11 @@ func applyRoadmapMove(
 		if anchorIdx < 0 {
 			return domain.NewError(domain.ErrInvalidArgument, "Target roadmap item "+beforeID+" is not active in this channel.", "")
 		}
-		insertIdx = anchorIdx
-		if phase != nil {
-			newPhase = *phase
-		} else {
-			newPhase = remaining[anchorIdx].phase
+		if phase != nil && *phase != remaining[anchorIdx].phase {
+			return domain.NewError(domain.ErrInvalidArgument, "before_id must belong to the target phase.", "")
 		}
+		insertIdx = anchorIdx
+		newPhase = remaining[anchorIdx].phase
 	case afterID != "":
 		anchorIdx := -1
 		for i, row := range remaining {
@@ -715,12 +726,11 @@ func applyRoadmapMove(
 		if anchorIdx < 0 {
 			return domain.NewError(domain.ErrInvalidArgument, "Target roadmap item "+afterID+" is not active in this channel.", "")
 		}
-		insertIdx = anchorIdx + 1
-		if phase != nil {
-			newPhase = *phase
-		} else {
-			newPhase = remaining[anchorIdx].phase
+		if phase != nil && *phase != remaining[anchorIdx].phase {
+			return domain.NewError(domain.ErrInvalidArgument, "after_id must belong to the target phase.", "")
 		}
+		insertIdx = anchorIdx + 1
+		newPhase = remaining[anchorIdx].phase
 	case c.Position != nil:
 		idx := *c.Position - 1
 		if idx > len(remaining) {
@@ -731,7 +741,9 @@ func applyRoadmapMove(
 			newPhase = *phase
 		}
 	default:
-		newPhase = *phase
+		if phase != nil {
+			newPhase = *phase
+		}
 		lastInPhase := -1
 		for i, row := range remaining {
 			if row.phase == newPhase {
@@ -740,21 +752,46 @@ func applyRoadmapMove(
 		}
 		if lastInPhase >= 0 {
 			insertIdx = lastInPhase + 1
+		} else if newPhase == target.phase && targetVisualIdx >= 0 {
+			insertIdx = targetVisualIdx
 		}
 	}
 
 	moved := *target
 	moved.phase = newPhase
-	finalOrder := make([]roadmapOrderRow, 0, len(remaining)+1+len(archived))
-	finalOrder = append(finalOrder, remaining[:insertIdx]...)
-	finalOrder = append(finalOrder, moved)
-	finalOrder = append(finalOrder, remaining[insertIdx:]...)
-	finalOrder = append(finalOrder, archived...)
+	finalActive := make([]roadmapOrderRow, 0, len(active))
+	finalActive = append(finalActive, remaining[:insertIdx]...)
+	finalActive = append(finalActive, moved)
+	finalActive = append(finalActive, remaining[insertIdx:]...)
+
+	// Reuse active position slots so archived rows keep their stored position untouched.
+	slots := make([]int, len(active))
+	strictlyIncreasing := true
+	for i, row := range active {
+		slots[i] = row.position
+		if row.position < 1 || (i > 0 && row.position <= slots[i-1]) {
+			strictlyIncreasing = false
+		}
+	}
+	if !strictlyIncreasing {
+		archivedPos := make(map[int]bool, len(archived))
+		for _, row := range archived {
+			archivedPos[row.position] = true
+		}
+		nextPos := 1
+		for i := range slots {
+			for archivedPos[nextPos] {
+				nextPos++
+			}
+			slots[i] = nextPos
+			nextPos++
+		}
+	}
 
 	changed := newPhase != target.phase
 	if !changed {
-		for i, row := range finalOrder {
-			if i+1 != row.position {
+		for i, row := range finalActive {
+			if slots[i] != row.position {
 				changed = true
 				break
 			}
@@ -764,8 +801,8 @@ func applyRoadmapMove(
 		return nil
 	}
 
-	for i, row := range finalOrder {
-		newPos := i + 1
+	for i, row := range finalActive {
+		newPos := slots[i]
 		if row.id == id {
 			if _, err := tx.ExecContext(ctx, `
 				UPDATE roadmap_items

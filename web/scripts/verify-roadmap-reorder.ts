@@ -17,6 +17,9 @@ const server = await createServer({
 
 try {
   const mod = await server.ssrLoadModule("/src/roadmapReorder.ts");
+  const activeRoadmapOrder = mod.activeRoadmapOrder as (
+    items: readonly RoadmapItem[],
+  ) => string[];
   const groupActiveRoadmapItems = mod.groupActiveRoadmapItems as (
     items: readonly RoadmapItem[],
   ) => RoadmapPhaseGroup[];
@@ -62,7 +65,8 @@ try {
     mk("done1", "Phase 1", 5, "done"),
   ];
 
-  // 1. groupActiveRoadmapItems omits archived done items and preserves phase order.
+  // 1. groupActiveRoadmapItems & activeRoadmapOrder omit archived done items and preserve order.
+  assert.deepEqual(activeRoadmapOrder(items), ["a1", "a2", "b1", "b2"]);
   const groups = groupActiveRoadmapItems(items);
   assert.deepEqual(
     groups.map((g) => [g.name, g.items.map((it) => it.id)]),
@@ -71,7 +75,7 @@ try {
       ["Phase 2", ["b1", "b2"]],
     ],
   );
-  console.log("PASS 1: groupActiveRoadmapItems excludes done items and preserves visual phase order");
+  console.log("PASS 1: groupActiveRoadmapItems and activeRoadmapOrder exclude done items and preserve order");
 
   // 2. resolveDropTarget handles within-phase, cross-phase, clamping, and no-op suppression.
   const phases: PhaseBoxRect[] = [
@@ -79,10 +83,10 @@ try {
     { phaseName: "Phase 2", rawPhase: "Phase 2", top: 240, bottom: 360 },
   ];
   const slots: ItemSlotRect[] = [
-    { id: "a1", phaseName: "Phase 1", top: 120, bottom: 160 },
-    { id: "a2", phaseName: "Phase 1", top: 160, bottom: 200 },
-    { id: "b1", phaseName: "Phase 2", top: 260, bottom: 300 },
-    { id: "b2", phaseName: "Phase 2", top: 300, bottom: 340 },
+    { id: "a1", rawPhase: "Phase 1", top: 120, bottom: 160 },
+    { id: "a2", rawPhase: "Phase 1", top: 160, bottom: 200 },
+    { id: "b1", rawPhase: "Phase 2", top: 260, bottom: 300 },
+    { id: "b2", rawPhase: "Phase 2", top: 300, bottom: 340 },
   ];
 
   assert.deepEqual(resolveDropTarget(125, "a2", slots, phases, groups), {
@@ -109,7 +113,7 @@ try {
   });
   console.log("PASS 2: resolveDropTarget handles intra-phase, cross-phase, edge clamping, and no-op drops");
 
-  // 3. buildMoveChange includes expected_updated_at and drops no-op or archived moves.
+  // 3. buildMoveChange emits canonical before_id ("" for end of phase) + expected_order + expected_updated_at.
   const moveChange = buildMoveChange(items, "b2", {
     phaseName: "Phase 1",
     rawPhase: "Phase 1",
@@ -122,7 +126,40 @@ try {
     phase: "Phase 1",
     before_id: "a1",
     expected_updated_at: "2026-12-20T10:00:04Z",
+    expected_order: ["a1", "a2", "b1", "b2"],
   });
+  assert.deepEqual(
+    buildMoveChange(items, "b2", {
+      phaseName: "Phase 1",
+      rawPhase: "Phase 1",
+      anchorId: "a1",
+      placement: "after",
+    }),
+    {
+      op: "move",
+      id: "b2",
+      phase: "Phase 1",
+      before_id: "a2",
+      expected_updated_at: "2026-12-20T10:00:04Z",
+      expected_order: ["a1", "a2", "b1", "b2"],
+    },
+  );
+  assert.deepEqual(
+    buildMoveChange(items, "a1", {
+      phaseName: "Phase 2",
+      rawPhase: "Phase 2",
+      anchorId: "b2",
+      placement: "after",
+    }),
+    {
+      op: "move",
+      id: "a1",
+      phase: "Phase 2",
+      before_id: "",
+      expected_updated_at: "2026-12-20T10:00:01Z",
+      expected_order: ["a1", "a2", "b1", "b2"],
+    },
+  );
   assert.equal(
     buildMoveChange(items, "a2", {
       phaseName: "Phase 1",
@@ -141,16 +178,17 @@ try {
     }),
     null,
   );
-  console.log("PASS 3: buildMoveChange attaches optimistic timestamp and rejects no-op/archived items");
+  console.log("PASS 3: buildMoveChange emits canonical before_id/expected_order/expected_updated_at and rejects no-op/archived items");
 
-  // 4. computeKeyboardMove covers intra-phase, cross-phase boundaries, and global edges.
+  // 4. computeKeyboardMove emits canonical before_id + expected_order across phase boundaries and global edges.
   assert.equal(computeKeyboardMove(items, "a1", "up"), null);
   assert.deepEqual(computeKeyboardMove(items, "a1", "down"), {
     op: "move",
     id: "a1",
     phase: "Phase 1",
-    after_id: "a2",
+    before_id: "",
     expected_updated_at: "2026-12-20T10:00:01Z",
+    expected_order: ["a1", "a2", "b1", "b2"],
   });
   assert.deepEqual(computeKeyboardMove(items, "a2", "down"), {
     op: "move",
@@ -158,16 +196,31 @@ try {
     phase: "Phase 2",
     before_id: "b1",
     expected_updated_at: "2026-12-20T10:00:02Z",
+    expected_order: ["a1", "a2", "b1", "b2"],
   });
   assert.deepEqual(computeKeyboardMove(items, "b1", "up"), {
     op: "move",
     id: "b1",
     phase: "Phase 1",
-    after_id: "a2",
+    before_id: "",
     expected_updated_at: "2026-12-20T10:00:03Z",
+    expected_order: ["a1", "a2", "b1", "b2"],
+  });
+  const threeInPhase: RoadmapItem[] = [
+    mk("x1", "Phase 1", 1),
+    mk("x2", "Phase 1", 2),
+    mk("x3", "Phase 1", 3),
+  ];
+  assert.deepEqual(computeKeyboardMove(threeInPhase, "x1", "down"), {
+    op: "move",
+    id: "x1",
+    phase: "Phase 1",
+    before_id: "x3",
+    expected_updated_at: "2026-12-20T10:00:01Z",
+    expected_order: ["x1", "x2", "x3"],
   });
   assert.equal(computeKeyboardMove(items, "b2", "down"), null);
-  console.log("PASS 4: computeKeyboardMove crosses phase boundaries and stops at list ends");
+  console.log("PASS 4: computeKeyboardMove uses canonical before_id/expected_order across phase boundaries and list ends");
 
   // 5. computeAutoScrollDelta scales near container edges and stays 0 in the middle.
   assert.ok(computeAutoScrollDelta(10, 0, 500) < 0);
@@ -177,7 +230,40 @@ try {
   assert.equal(computeAutoScrollDelta(520, 0, 500, 56, 14), 14);
   console.log("PASS 5: computeAutoScrollDelta scrolls smoothly near top and bottom edges");
 
-  console.log("All 5 roadmap reorder verification cases passed.");
+  // 6. Empty phase "" and literal "General" stay distinct groups and preserve rawPhase on drag.
+  const generalMix: RoadmapItem[] = [
+    mk("g1", "", 1),
+    mk("g2", "", 2),
+    mk("lit1", "General", 3),
+    mk("lit2", "General", 4),
+  ];
+  const mixGroups = groupActiveRoadmapItems(generalMix);
+  assert.deepEqual(
+    mixGroups.map((g) => [g.name, g.rawPhase, g.items.map((it) => it.id)]),
+    [
+      ["General", "", ["g1", "g2"]],
+      ["General", "General", ["lit1", "lit2"]],
+    ],
+  );
+  const mixPhases: PhaseBoxRect[] = [
+    { phaseName: "General", rawPhase: "", top: 100, bottom: 220 },
+    { phaseName: "General", rawPhase: "General", top: 240, bottom: 360 },
+  ];
+  const mixSlots: ItemSlotRect[] = [
+    { id: "g1", rawPhase: "", top: 120, bottom: 160 },
+    { id: "g2", rawPhase: "", top: 160, bottom: 200 },
+    { id: "lit1", rawPhase: "General", top: 260, bottom: 300 },
+    { id: "lit2", rawPhase: "General", top: 300, bottom: 340 },
+  ];
+  const emptyTarget = resolveDropTarget(125, "g2", mixSlots, mixPhases, mixGroups);
+  assert.deepEqual(emptyTarget, { phaseName: "General", rawPhase: "", anchorId: "g1", placement: "before" });
+  assert.equal(buildMoveChange(generalMix, "g2", emptyTarget!)?.phase, "");
+  const litTarget = resolveDropTarget(265, "lit2", mixSlots, mixPhases, mixGroups);
+  assert.deepEqual(litTarget, { phaseName: "General", rawPhase: "General", anchorId: "lit1", placement: "before" });
+  assert.equal(buildMoveChange(generalMix, "lit2", litTarget!)?.phase, "General");
+  console.log("PASS 6: empty phase '' and literal 'General' stay separate and preserve rawPhase");
+
+  console.log("All 6 roadmap reorder verification cases passed.");
 } finally {
   await server.close();
 }

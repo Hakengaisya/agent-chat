@@ -115,6 +115,24 @@ func TestRoadmapMoveRESTMCPWebSocketAndConflict(t *testing.T) {
 		t.Fatalf("expected 409 on stale move, got %d %v", st409, out409)
 	}
 
+	// Stale expected_order must return HTTP 409 Conflict even when expected_updated_at matches.
+	stOrder409, outOrder409 := doJSON(http.MethodPost, "/api/v1/rooms/move-plan/roadmap", map[string]any{
+		"author_name": "Haku",
+		"changes": []map[string]any{
+			{
+				"op":                  "move",
+				"id":                  second["id"],
+				"phase":               "Phase 1",
+				"before_id":           first["id"],
+				"expected_updated_at": second["updated_at"],
+				"expected_order":      []string{second["id"].(string), first["id"].(string), third["id"].(string)},
+			},
+		},
+	})
+	if stOrder409 != http.StatusConflict {
+		t.Fatalf("expected 409 on stale expected_order, got %d %v", stOrder409, outOrder409)
+	}
+
 	// REST move broadcasts updated order over WebSocket.
 	stMove, outMove := doJSON(http.MethodPost, "/api/v1/rooms/move-plan/roadmap", map[string]any{
 		"author_name": "Haku",
@@ -125,6 +143,7 @@ func TestRoadmapMoveRESTMCPWebSocketAndConflict(t *testing.T) {
 				"phase":               "Phase 1",
 				"before_id":           first["id"],
 				"expected_updated_at": third["updated_at"],
+				"expected_order":      []string{first["id"].(string), second["id"].(string), third["id"].(string)},
 			},
 		},
 	})
@@ -147,7 +166,29 @@ func TestRoadmapMoveRESTMCPWebSocketAndConflict(t *testing.T) {
 		}
 	}
 
-	// MCP update_roadmap supports op=move.
+	// REST move with phase="" (General) and before_id="" (end of phase) + expected_order succeeds.
+	stGen, outGen := doJSON(http.MethodPost, "/api/v1/rooms/move-plan/roadmap", map[string]any{
+		"author_name": "Haku",
+		"changes": []map[string]any{
+			{
+				"op":             "move",
+				"id":             first["id"],
+				"phase":          "",
+				"before_id":      "",
+				"expected_order": []string{third["id"].(string), first["id"].(string), second["id"].(string)},
+			},
+		},
+	})
+	if stGen != http.StatusOK {
+		t.Fatalf("REST General move failed: %d %v", stGen, outGen)
+	}
+	genItems := outGen["items"].([]any)
+	lastGen := genItems[len(genItems)-1].(map[string]any)
+	if lastGen["id"] != first["id"] || lastGen["phase"] != "" {
+		t.Fatalf("expected %s at end with empty General phase, got %v", first["id"], lastGen)
+	}
+
+	// MCP update_roadmap supports op=move with before_id="" and expected_order.
 	initResp, initOut := mcpCall(t, ts.URL, "", map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
@@ -167,7 +208,13 @@ func TestRoadmapMoveRESTMCPWebSocketAndConflict(t *testing.T) {
 			"arguments": map[string]any{
 				"room": "move-plan",
 				"changes": []map[string]any{
-					{"op": "move", "id": second["id"], "phase": "Phase 2"},
+					{
+						"op":             "move",
+						"id":             second["id"],
+						"phase":          "Phase 2",
+						"before_id":      "",
+						"expected_order": []string{third["id"].(string), second["id"].(string), first["id"].(string)},
+					},
 				},
 			},
 		},

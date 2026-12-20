@@ -51,6 +51,7 @@ export interface RoadmapChange {
   after_id?: string;
   position?: number;
   expected_updated_at?: string;
+  expected_order?: string[];
 }
 
 // Routing of human messages that mention nobody; see replyMode.ts.

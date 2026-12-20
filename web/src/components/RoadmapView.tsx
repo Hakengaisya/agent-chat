@@ -313,7 +313,7 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
       const rect = node.getBoundingClientRect();
       slotRects.push({
         id: node.dataset.roadmapItemId ?? "",
-        phaseName: node.dataset.roadmapPhase ?? "",
+        rawPhase: node.dataset.roadmapRawPhase ?? "",
         top: rect.top,
         bottom: rect.bottom,
       });
@@ -321,14 +321,29 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
     return resolveDropTarget(pointerY, itemId, slotRects, phaseRects, groupActiveRoadmapItems(itemsRef.current));
   }, []);
 
+  const refreshLatest = useCallback(async () => {
+    const loadVersion = ++versionRef.current;
+    try {
+      const list = await api.roadmap(room.slug);
+      if (versionRef.current === loadVersion) {
+        initialLoadedRef.current = true;
+        setItems(list);
+      }
+    } catch {
+      // Keep the conflict/error message visible even if the refresh also fails.
+    }
+  }, [room.slug]);
+
   const commitMove = useCallback(
     async (change: RoadmapChange) => {
       const next = await applyChanges([change]);
       if (next && editingIdRef.current === change.id && change.phase !== undefined) {
         setEditPhase(change.phase);
+      } else if (!next && !room.archived) {
+        await refreshLatest();
       }
     },
-    [applyChanges],
+    [applyChanges, refreshLatest, room.archived],
   );
 
   const runAutoScrollLoop = useCallback(() => {
@@ -746,9 +761,9 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
             <div className="roadmap-phases">
               {phases.map((group) => (
                 <div
-                  key={group.name}
+                  key={`phase:${group.rawPhase}`}
                   className={
-                    dropTarget?.phaseName === group.name
+                    dropTarget?.rawPhase === group.rawPhase
                       ? "roadmap-phase is-drop-target"
                       : "roadmap-phase"
                   }
@@ -801,6 +816,7 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
                               }
                               data-roadmap-item-id={item.id}
                               data-roadmap-phase={group.name}
+                              data-roadmap-raw-phase={group.rawPhase}
                               onSubmit={(e) => void handleEditSubmit(e, item.id)}
                             >
                               <div className="roadmap-form-grid">
@@ -886,6 +902,7 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
                             data-roadmap-id={item.id}
                             data-roadmap-item-id={item.id}
                             data-roadmap-phase={group.name}
+                            data-roadmap-raw-phase={group.rawPhase}
                           >
                             <div className="roadmap-item-shell">
                               <div className="roadmap-item-main">

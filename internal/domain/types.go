@@ -472,17 +472,18 @@ type RoadmapItem struct {
 
 // RoadmapChange is one batch edit against a roadmap channel's items.
 type RoadmapChange struct {
-	Op                  string  `json:"op"`
-	ID                  string  `json:"id,omitempty"`
-	Phase               *string `json:"phase,omitempty"`
-	Title               *string `json:"title,omitempty"`
-	Details             *string `json:"details,omitempty"`
-	Status              *string `json:"status,omitempty"`
-	ExpectedCompletedAt *string `json:"expected_completed_at,omitempty"`
-	BeforeID            *string `json:"before_id,omitempty"`
-	AfterID             *string `json:"after_id,omitempty"`
-	Position            *int    `json:"position,omitempty"`
-	ExpectedUpdatedAt   *string `json:"expected_updated_at,omitempty"`
+	Op                  string   `json:"op"`
+	ID                  string   `json:"id,omitempty"`
+	Phase               *string  `json:"phase,omitempty"`
+	Title               *string  `json:"title,omitempty"`
+	Details             *string  `json:"details,omitempty"`
+	Status              *string  `json:"status,omitempty"`
+	ExpectedCompletedAt *string  `json:"expected_completed_at,omitempty"`
+	BeforeID            *string  `json:"before_id,omitempty"`
+	AfterID             *string  `json:"after_id,omitempty"`
+	Position            *int     `json:"position,omitempty"`
+	ExpectedUpdatedAt   *string  `json:"expected_updated_at,omitempty"`
+	ExpectedOrder       []string `json:"expected_order,omitempty"`
 }
 
 // Request / Result payloads across Hub, Store, MCP, and REST layers.

@@ -89,7 +89,7 @@ func AllTools() []ToolDefinition {
 		},
 		{
 			Name:        "update_roadmap",
-			Description: "Modify a roadmap channel's checklist in one atomic batch. Each change is op=add, op=update (id plus fields; done items auto-archive and become read-only), op=move (id plus phase, before_id, after_id, or position, and optional expected_updated_at), op=reopen (id plus optional pending/in_progress; preserves original id and increments rework_count), op=undo (id + expected_completed_at within 5s by the completing actor), or op=remove (id). Returns the full checklist.",
+			Description: "Modify a roadmap channel's checklist in one atomic batch. Each change is op=add, op=update (id plus fields; done items auto-archive and become read-only), op=move (id plus phase, before_id (empty string means end of phase), after_id, or position, and optional expected_updated_at / expected_order), op=reopen (id plus optional pending/in_progress; preserves original id and increments rework_count), op=undo (id + expected_completed_at within 5s by the completing actor), or op=remove (id). Returns the full checklist.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -109,10 +109,11 @@ func AllTools() []ToolDefinition {
 								"details":               map[string]any{"type": "string", "description": "Expanded details (up to 4000 chars)."},
 								"status":                map[string]any{"type": "string", "enum": []string{"pending", "in_progress", "done"}},
 								"expected_completed_at": map[string]any{"type": "string", "description": "Required with op=undo; must match the item's latest completed_at timestamp."},
-								"before_id":             map[string]any{"type": "string", "description": "Optional with op=move; place before this active item id."},
+								"before_id":             map[string]any{"type": "string", "description": "Optional with op=move; place before this active item id in the target phase, or empty string for end of phase."},
 								"after_id":              map[string]any{"type": "string", "description": "Optional with op=move; place after this active item id."},
 								"position":              map[string]any{"type": "integer", "minimum": 1, "description": "Optional with op=move; 1-based position within active items."},
 								"expected_updated_at":   map[string]any{"type": "string", "description": "Optional with op=move; optimistic concurrency check against the item's latest updated_at timestamp."},
+								"expected_order":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional with op=move; active item ids in current read order to reject concurrent reorders."},
 							},
 							"required":             []string{"op"},
 							"additionalProperties": false,

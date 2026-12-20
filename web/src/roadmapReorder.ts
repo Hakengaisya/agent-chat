@@ -15,7 +15,7 @@ export interface RoadmapDropTarget {
 
 export interface ItemSlotRect {
   id: string;
-  phaseName: string;
+  rawPhase: string;
   top: number;
   bottom: number;
 }
@@ -31,28 +31,29 @@ function isArchivedItem(item: RoadmapItem): boolean {
   return item.status === "done" || Boolean(item.archived_at);
 }
 
+export function activeRoadmapOrder(items: readonly RoadmapItem[]): string[] {
+  return items.filter((it) => !isArchivedItem(it)).map((it) => it.id);
+}
+
 export function groupActiveRoadmapItems(items: readonly RoadmapItem[]): RoadmapPhaseGroup[] {
   const order: string[] = [];
-  const groups = new Map<string, { rawPhase: string; items: RoadmapItem[] }>();
+  const groups = new Map<string, RoadmapItem[]>();
   for (const item of items) {
     if (isArchivedItem(item)) continue;
-    const label = item.phase || "General";
-    let entry = groups.get(label);
-    if (!entry) {
-      entry = { rawPhase: item.phase, items: [] };
-      groups.set(label, entry);
-      order.push(label);
+    const rawPhase = item.phase;
+    let bucket = groups.get(rawPhase);
+    if (!bucket) {
+      bucket = [];
+      groups.set(rawPhase, bucket);
+      order.push(rawPhase);
     }
-    entry.items.push(item);
+    bucket.push(item);
   }
-  return order.map((name) => {
-    const group = groups.get(name)!;
-    return {
-      name,
-      rawPhase: group.rawPhase,
-      items: group.items,
-    };
-  });
+  return order.map((rawPhase) => ({
+    name: rawPhase || "General",
+    rawPhase,
+    items: groups.get(rawPhase)!,
+  }));
 }
 
 export function isNoOpDrop(
@@ -93,7 +94,7 @@ export function resolveDropTarget(
   }
   if (!chosenPhase) return null;
 
-  const phaseSlots = slots.filter((s) => s.phaseName === chosenPhase.phaseName);
+  const phaseSlots = slots.filter((s) => s.rawPhase === chosenPhase.rawPhase);
   const draggedSlot = phaseSlots.find((s) => s.id === draggedId);
   const others = phaseSlots.filter((s) => s.id !== draggedId);
   if (others.length === 0) return null;
@@ -146,18 +147,25 @@ export function buildMoveChange(
   if (!dragged || isArchivedItem(dragged)) return null;
   const groups = groupActiveRoadmapItems(items);
   if (isNoOpDrop(groups, draggedId, target)) return null;
-  const change: RoadmapChange = {
+  const targetGroup = groups.find((g) => g.rawPhase === target.rawPhase);
+  let beforeId = "";
+  if (target.placement === "before") {
+    beforeId = target.anchorId;
+  } else if (targetGroup) {
+    const remainingInPhase = targetGroup.items.filter((it) => it.id !== draggedId);
+    const anchorIdx = remainingInPhase.findIndex((it) => it.id === target.anchorId);
+    if (anchorIdx >= 0 && anchorIdx + 1 < remainingInPhase.length) {
+      beforeId = remainingInPhase[anchorIdx + 1]!.id;
+    }
+  }
+  return {
     op: "move",
     id: dragged.id,
     phase: target.rawPhase,
+    before_id: beforeId,
     expected_updated_at: dragged.updated_at,
+    expected_order: activeRoadmapOrder(items),
   };
-  if (target.placement === "before") {
-    change.before_id = target.anchorId;
-  } else {
-    change.after_id = target.anchorId;
-  }
-  return change;
 }
 
 export function computeKeyboardMove(
@@ -168,6 +176,7 @@ export function computeKeyboardMove(
   const groups = groupActiveRoadmapItems(items);
   const item = items.find((it) => it.id === itemId);
   if (!item || isArchivedItem(item)) return null;
+  const expectedOrder = activeRoadmapOrder(items);
 
   for (let pi = 0; pi < groups.length; pi++) {
     const group = groups[pi]!;
@@ -182,18 +191,19 @@ export function computeKeyboardMove(
           phase: group.rawPhase,
           before_id: group.items[idx - 1]!.id,
           expected_updated_at: item.updated_at,
+          expected_order: expectedOrder,
         };
       }
       if (pi > 0) {
         const prevGroup = groups[pi - 1]!;
-        const anchor = prevGroup.items[prevGroup.items.length - 1];
-        if (!anchor) return null;
+        if (prevGroup.items.length === 0) return null;
         return {
           op: "move",
           id: item.id,
           phase: prevGroup.rawPhase,
-          after_id: anchor.id,
+          before_id: "",
           expected_updated_at: item.updated_at,
+          expected_order: expectedOrder,
         };
       }
       return null;
@@ -204,8 +214,9 @@ export function computeKeyboardMove(
         op: "move",
         id: item.id,
         phase: group.rawPhase,
-        after_id: group.items[idx + 1]!.id,
+        before_id: idx + 2 < group.items.length ? group.items[idx + 2]!.id : "",
         expected_updated_at: item.updated_at,
+        expected_order: expectedOrder,
       };
     }
     if (pi < groups.length - 1) {
@@ -218,6 +229,7 @@ export function computeKeyboardMove(
         phase: nextGroup.rawPhase,
         before_id: anchor.id,
         expected_updated_at: item.updated_at,
+        expected_order: expectedOrder,
       };
     }
     return null;
