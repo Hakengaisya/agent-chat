@@ -95,7 +95,7 @@ export function getRelativeClockNow(): number {
 export function subscribeRelativeClock(listener: () => void): () => void {
   if (listeners.size === 0) {
     const now = Date.now();
-    if (now - clockNow >= 1000) {
+    if (Math.abs(now - clockNow) >= 1000) {
       clockNow = now;
     }
   }
