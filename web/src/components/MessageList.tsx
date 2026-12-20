@@ -5,6 +5,8 @@ import {
   INITIAL_RENDER_WINDOW,
   windowStartSeqForTarget,
 } from "../messageWindow";
+import { formatFullDateTime } from "../relativeTime";
+import { RelativeTime } from "./RelativeTime";
 import {
   ArrowDown,
   ArrowUp,
@@ -86,12 +88,6 @@ interface MessageListProps {
   onClearFilters: () => void;
   onOpenConnect: () => void;
   onNotify: (msg: string) => void;
-}
-
-function formatTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
 function reviewBadgeClass(status: string): string {
@@ -333,9 +329,11 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(({
         <span>
           <strong>{displayName}</strong> passed turn — {msg.content}
         </span>
-        <span className="mono" style={{ marginLeft: "auto", fontSize: 10.5 }}>
-          {formatTime(msg.created_at)}
-        </span>
+        <RelativeTime
+          iso={msg.created_at}
+          className="mono tabular"
+          style={{ marginLeft: "auto", fontSize: 10.5 }}
+        />
       </div>
     );
   }
@@ -375,7 +373,7 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(({
           {!isRecalled && msg.kind === "proposal" && <span className="msg-tag proposal">Proposal</span>}
           {!isRecalled && msg.is_decision && <span className="msg-tag decision">Decision</span>}
           {!isRecalled && msg.edited_at && (
-            <span className="msg-tag edited" title={msg.edited_at}>
+            <span className="msg-tag edited" title={`Edited ${formatFullDateTime(msg.edited_at)}`}>
               已编辑
             </span>
           )}
@@ -395,9 +393,7 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(({
               {msg.review_status}
             </span>
           )}
-          <time className="msg-time mono tabular" dateTime={msg.created_at} title={msg.created_at}>
-            {formatTime(msg.created_at)}
-          </time>
+          <RelativeTime iso={msg.created_at} className="msg-time mono tabular" />
         </div>
 
         {!isRecalled && msg.reply_to_seq !== undefined && (
