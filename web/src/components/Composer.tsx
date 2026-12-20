@@ -25,7 +25,7 @@ import {
   getClientVisual,
 } from "../types/domain";
 import { queryBeforeCursor } from "../mentions";
-import { composerHint, replyMode } from "../replyMode";
+import { replyGuidance } from "../replyMode";
 
 interface ComposerProps {
   room: Room;
@@ -98,6 +98,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
   onOpenDivergence,
   onExportMarkdown,
 }) => {
+  const guidance = replyGuidance(room, replyTo, members);
   const [text, setText] = useState("");
   const [kind, setKind] = useState<PostableKind>("chat");
   const [editingNick, setEditingNick] = useState(false);
@@ -627,12 +628,12 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
             detectMention(e.currentTarget.value, e.currentTarget.selectionStart ?? e.currentTarget.value.length)
           }
           onKeyDown={handleKeyDown}
+          aria-label="Message"
+          aria-describedby="composer-reply-path"
           placeholder={
             room.paused
               ? `Channel #${room.slug} is paused — write your summary or paste/drop files as ${humanNickname} (Enter to send)...`
-              : replyMode(room) === "mentions"
-                ? `Message #${room.slug} as ${humanNickname} · ${composerHint(room)}`
-                : `Message #${room.slug} as ${humanNickname} — Markdown, ${composerHint(room)}, Ctrl+V 粘贴图片/拖拽上传任意文件 (Enter 发送)...`
+              : `Message #${room.slug} as ${humanNickname} — Markdown, @ to mention, Ctrl+V 粘贴图片/拖拽上传任意文件 (Enter 发送)...`
           }
         />
         <button
@@ -645,6 +646,12 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
           <span>Send</span>
         </button>
       </div>
+      <small id="composer-reply-path" className="composer-reply-path">
+        {!room.paused && text.includes("@") && (
+          <strong>@mentions take priority. @all targets all agents. </strong>
+        )}
+        {guidance}
+      </small>
     </div>
   );
 });

@@ -533,6 +533,13 @@ export const App: React.FC = () => {
         case "message.updated":
           if (ev.room_slug === activeSlugRef.current) {
             setMessages((prev) => upsertMessage(prev, ev.payload));
+            setReplyTo((prev) =>
+              prev && prev.room_slug === ev.room_slug && prev.seq === ev.payload.seq
+                ? ev.payload.recalled_at
+                  ? null
+                  : ev.payload
+                : prev,
+            );
           }
           break;
         case "question.created":
