@@ -40,13 +40,17 @@ export interface RoadmapItem {
 }
 
 export interface RoadmapChange {
-  op: "add" | "update" | "reopen" | "undo" | "remove";
+  op: "add" | "update" | "move" | "reopen" | "undo" | "remove";
   id?: string;
   phase?: string;
   title?: string;
   details?: string;
   status?: RoadmapStatus;
   expected_completed_at?: string;
+  before_id?: string;
+  after_id?: string;
+  position?: number;
+  expected_updated_at?: string;
 }
 
 // Routing of human messages that mention nobody; see replyMode.ts.

@@ -4153,3 +4153,93 @@ button:disabled {
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
+
+.roadmap-view.is-reordering {
+  user-select: none;
+  cursor: grabbing;
+}
+
+.roadmap-item-shell {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+
+.roadmap-item-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.roadmap-item-rail {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.roadmap-drag-handle {
+  cursor: grab;
+  touch-action: none;
+  color: var(--ink-tertiary);
+}
+
+.roadmap-drag-handle:hover:not(:disabled) {
+  color: var(--ink-primary);
+  background: var(--room-well);
+}
+
+.roadmap-drag-handle:active:not(:disabled) {
+  cursor: grabbing;
+}
+
+.roadmap-item.is-dragging,
+.roadmap-form.is-dragging {
+  opacity: 0.45;
+  outline: 1px dashed var(--signal-accent);
+  outline-offset: -1px;
+}
+
+.roadmap-phase.is-drop-target {
+  border-color: color-mix(in srgb, var(--signal-accent) 55%, var(--hairline));
+}
+
+.roadmap-drop-indicator {
+  height: 2px;
+  margin: 0 10px;
+  border-radius: 999px;
+  background: var(--signal-accent);
+  box-shadow: 0 0 0 2px var(--signal-accent-soft);
+}
+
+.roadmap-drag-pill {
+  position: fixed;
+  right: 24px;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(320px, calc(100vw - 32px));
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--signal-accent);
+  background: var(--room-elevated);
+  color: var(--ink-primary);
+  font-size: 12px;
+  box-shadow: var(--shadow-popover);
+  pointer-events: none;
+}
+
+.roadmap-drag-pill-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.roadmap-drag-pill-phase {
+  color: var(--signal-accent);
+  font-weight: 600;
+  white-space: nowrap;
+}

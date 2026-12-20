@@ -314,6 +314,9 @@ func applyRoadmapChange(ctx context.Context, tx *sql.Tx, slug, actor, actorKey s
 	if op != "undo" && c.ExpectedCompletedAt != nil {
 		return domain.NewError(domain.ErrInvalidArgument, "expected_completed_at is only valid with op=undo.", "")
 	}
+	if op != "move" && (c.BeforeID != nil || c.AfterID != nil || c.Position != nil || c.ExpectedUpdatedAt != nil) {
+		return domain.NewError(domain.ErrInvalidArgument, "before_id, after_id, position, and expected_updated_at are only valid with op=move.", "")
+	}
 	phase, err := validateOpt(c.Phase, "phase", 0, 80)
 	if err != nil {
 		return err
@@ -417,6 +420,9 @@ func applyRoadmapChange(ctx context.Context, tx *sql.Tx, slug, actor, actorKey s
 			WHERE id = ? AND room_slug = ?
 		`, phase, title, details, status, actor, nowStr, id, slug)
 		return err
+
+	case "move":
+		return applyRoadmapMove(ctx, tx, slug, actor, nowStr, phase, title, details, status, c)
 
 	case "reopen":
 		id := strings.TrimSpace(c.ID)
@@ -532,6 +538,251 @@ func applyRoadmapChange(ctx context.Context, tx *sql.Tx, slug, actor, actorKey s
 		return nil
 
 	default:
-		return domain.NewError(domain.ErrInvalidArgument, "A roadmap change op must be add, update, reopen, undo, or remove.", "")
+		return domain.NewError(domain.ErrInvalidArgument, "A roadmap change op must be add, update, move, reopen, undo, or remove.", "")
 	}
+}
+
+type roadmapOrderRow struct {
+	id         string
+	phase      string
+	status     string
+	archivedAt string
+	position   int
+	updatedAt  string
+}
+
+func (r roadmapOrderRow) isArchived() bool {
+	return r.status == domain.RoadmapDone || r.archivedAt != ""
+}
+
+func applyRoadmapMove(
+	ctx context.Context,
+	tx *sql.Tx,
+	slug, actor, nowStr string,
+	phase, title, details, status *string,
+	c domain.RoadmapChange,
+) error {
+	id := strings.TrimSpace(c.ID)
+	if id == "" {
+		return domain.NewError(domain.ErrInvalidArgument, "A roadmap item id is required.", "")
+	}
+	if title != nil || details != nil || status != nil {
+		return domain.NewError(domain.ErrInvalidArgument, "Move only changes phase and position, not title, details, or status.", "")
+	}
+
+	selectorCount := 0
+	var beforeID, afterID string
+	if c.BeforeID != nil {
+		selectorCount++
+		beforeID = strings.TrimSpace(*c.BeforeID)
+		if beforeID == "" {
+			return domain.NewError(domain.ErrInvalidArgument, "before_id cannot be empty.", "")
+		}
+		if beforeID == id {
+			return domain.NewError(domain.ErrInvalidArgument, "A roadmap item cannot be moved relative to itself.", "")
+		}
+	}
+	if c.AfterID != nil {
+		selectorCount++
+		afterID = strings.TrimSpace(*c.AfterID)
+		if afterID == "" {
+			return domain.NewError(domain.ErrInvalidArgument, "after_id cannot be empty.", "")
+		}
+		if afterID == id {
+			return domain.NewError(domain.ErrInvalidArgument, "A roadmap item cannot be moved relative to itself.", "")
+		}
+	}
+	if c.Position != nil {
+		selectorCount++
+		if *c.Position < 1 {
+			return domain.NewError(domain.ErrInvalidArgument, "Move position must be >= 1.", "")
+		}
+	}
+	if selectorCount > 1 {
+		return domain.NewError(domain.ErrInvalidArgument, "Specify at most one of before_id, after_id, or position.", "")
+	}
+	if selectorCount == 0 && phase == nil {
+		return domain.NewError(domain.ErrInvalidArgument, "Move requires phase, before_id, after_id, or position.", "")
+	}
+
+	var expectedUpdatedAt time.Time
+	hasExpected := c.ExpectedUpdatedAt != nil
+	if hasExpected {
+		rawExpected := strings.TrimSpace(*c.ExpectedUpdatedAt)
+		if rawExpected == "" {
+			return domain.NewError(domain.ErrInvalidArgument, "expected_updated_at cannot be empty.", "")
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, rawExpected)
+		if err != nil {
+			return domain.NewError(domain.ErrInvalidArgument, "Invalid expected_updated_at timestamp.", "")
+		}
+		expectedUpdatedAt = parsed
+	}
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, phase, status, archived_at, position, updated_at
+		FROM roadmap_items
+		WHERE room_slug = ?
+		ORDER BY position ASC, id ASC
+	`, slug)
+	if err != nil {
+		return fmt.Errorf("load roadmap order: %w", err)
+	}
+	defer rows.Close()
+
+	var (
+		active   []roadmapOrderRow
+		archived []roadmapOrderRow
+		target   *roadmapOrderRow
+	)
+	for rows.Next() {
+		var row roadmapOrderRow
+		if err := rows.Scan(&row.id, &row.phase, &row.status, &row.archivedAt, &row.position, &row.updatedAt); err != nil {
+			return fmt.Errorf("scan roadmap order row: %w", err)
+		}
+		if row.id == id {
+			copied := row
+			target = &copied
+		}
+		if row.isArchived() {
+			archived = append(archived, row)
+		} else {
+			active = append(active, row)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if target == nil {
+		return domain.NewError(domain.ErrInvalidArgument, "No roadmap item "+id+" in this channel.", "")
+	}
+	if target.isArchived() {
+		return domain.NewError(domain.ErrInvalidArgument, "Archived roadmap items are read-only. Reopen the item first.", "")
+	}
+	if hasExpected {
+		currentUpdated := parseTime(target.updatedAt)
+		if currentUpdated.IsZero() || !expectedUpdatedAt.Equal(currentUpdated) {
+			return domain.NewError(domain.ErrConflict, "This roadmap item changed elsewhere. Reload and try again.", "")
+		}
+	}
+
+	// Flatten active items by current visual phase order so interleaved legacy positions stay grouped.
+	var phaseOrder []string
+	phaseBuckets := make(map[string][]roadmapOrderRow)
+	for _, row := range active {
+		if _, exists := phaseBuckets[row.phase]; !exists {
+			phaseOrder = append(phaseOrder, row.phase)
+		}
+		phaseBuckets[row.phase] = append(phaseBuckets[row.phase], row)
+	}
+	remaining := make([]roadmapOrderRow, 0, len(active)-1)
+	for _, ph := range phaseOrder {
+		for _, row := range phaseBuckets[ph] {
+			if row.id != id {
+				remaining = append(remaining, row)
+			}
+		}
+	}
+
+	newPhase := target.phase
+	insertIdx := len(remaining)
+	switch {
+	case beforeID != "":
+		anchorIdx := -1
+		for i, row := range remaining {
+			if row.id == beforeID {
+				anchorIdx = i
+				break
+			}
+		}
+		if anchorIdx < 0 {
+			return domain.NewError(domain.ErrInvalidArgument, "Target roadmap item "+beforeID+" is not active in this channel.", "")
+		}
+		insertIdx = anchorIdx
+		if phase != nil {
+			newPhase = *phase
+		} else {
+			newPhase = remaining[anchorIdx].phase
+		}
+	case afterID != "":
+		anchorIdx := -1
+		for i, row := range remaining {
+			if row.id == afterID {
+				anchorIdx = i
+				break
+			}
+		}
+		if anchorIdx < 0 {
+			return domain.NewError(domain.ErrInvalidArgument, "Target roadmap item "+afterID+" is not active in this channel.", "")
+		}
+		insertIdx = anchorIdx + 1
+		if phase != nil {
+			newPhase = *phase
+		} else {
+			newPhase = remaining[anchorIdx].phase
+		}
+	case c.Position != nil:
+		idx := *c.Position - 1
+		if idx > len(remaining) {
+			idx = len(remaining)
+		}
+		insertIdx = idx
+		if phase != nil {
+			newPhase = *phase
+		}
+	default:
+		newPhase = *phase
+		lastInPhase := -1
+		for i, row := range remaining {
+			if row.phase == newPhase {
+				lastInPhase = i
+			}
+		}
+		if lastInPhase >= 0 {
+			insertIdx = lastInPhase + 1
+		}
+	}
+
+	moved := *target
+	moved.phase = newPhase
+	finalOrder := make([]roadmapOrderRow, 0, len(remaining)+1+len(archived))
+	finalOrder = append(finalOrder, remaining[:insertIdx]...)
+	finalOrder = append(finalOrder, moved)
+	finalOrder = append(finalOrder, remaining[insertIdx:]...)
+	finalOrder = append(finalOrder, archived...)
+
+	changed := newPhase != target.phase
+	if !changed {
+		for i, row := range finalOrder {
+			if i+1 != row.position {
+				changed = true
+				break
+			}
+		}
+	}
+	if !changed {
+		return nil
+	}
+
+	for i, row := range finalOrder {
+		newPos := i + 1
+		if row.id == id {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE roadmap_items
+				SET phase = ?, position = ?, updated_by = ?, updated_at = ?
+				WHERE id = ? AND room_slug = ?
+			`, newPhase, newPos, actor, nowStr, id, slug); err != nil {
+				return fmt.Errorf("move roadmap item %s: %w", id, err)
+			}
+		} else if newPos != row.position {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE roadmap_items
+				SET position = ?
+				WHERE id = ? AND room_slug = ?
+			`, newPos, row.id, slug); err != nil {
+				return fmt.Errorf("reindex roadmap item %s: %w", row.id, err)
+			}
+		}
+	}
+	return nil
 }

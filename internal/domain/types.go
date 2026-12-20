@@ -27,6 +27,7 @@ const (
 	ErrMessageNotFound      ErrorCode = "MESSAGE_NOT_FOUND"
 	ErrPermissionDenied     ErrorCode = "PERMISSION_DENIED"
 	ErrMessageImmutable     ErrorCode = "MESSAGE_IMMUTABLE"
+	ErrConflict             ErrorCode = "CONFLICT"
 	ErrInternal             ErrorCode = "INTERNAL_ERROR"
 )
 
@@ -478,6 +479,10 @@ type RoadmapChange struct {
 	Details             *string `json:"details,omitempty"`
 	Status              *string `json:"status,omitempty"`
 	ExpectedCompletedAt *string `json:"expected_completed_at,omitempty"`
+	BeforeID            *string `json:"before_id,omitempty"`
+	AfterID             *string `json:"after_id,omitempty"`
+	Position            *int    `json:"position,omitempty"`
+	ExpectedUpdatedAt   *string `json:"expected_updated_at,omitempty"`
 }
 
 // Request / Result payloads across Hub, Store, MCP, and REST layers.
