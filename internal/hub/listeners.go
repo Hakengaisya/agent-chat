@@ -2,46 +2,89 @@ package hub
 
 import "github.com/agent-chat/agent-chat/internal/domain"
 
-// A question waiter keeps its seat alive but cannot receive chat. Only a blocking
-// message wait counts here. A zero entry remembers a previous wait since join.
-func (s *Service) changeListener(m domain.Member, delta int) bool {
+// A seat can rejoin before its old waits return. Only waits sharing the same
+// state may update each other. A pending database check is not a live wait.
+type listenerState struct {
+	pending, active int
+	started         bool
+}
+
+func (s *Service) prepareListener(id string) *listenerState {
 	s.waiterMu.Lock()
 	defer s.waiterMu.Unlock()
-	n := s.listeners[m.MemberID]
-	if delta < 0 && n == 0 {
-		return false
+	state := s.listeners[id]
+	if state == nil {
+		state = &listenerState{}
+		s.listeners[id] = state
 	}
-	s.listeners[m.MemberID] = n + delta
-	return (n == 0) != (n+delta == 0)
+	state.pending++
+	return state
+}
+
+func (s *Service) armListener(id string, state *listenerState, ok bool) (current, first bool) {
+	s.waiterMu.Lock()
+	defer s.waiterMu.Unlock()
+	state.pending--
+	if s.listeners[id] != state {
+		return false, false
+	}
+	if !ok {
+		if !state.started && state.pending == 0 {
+			delete(s.listeners, id)
+		}
+		return false, false
+	}
+	state.active++
+	state.started = true
+	return true, state.active == 1
+}
+
+func (s *Service) dropListener(id string) {
+	s.waiterMu.Lock()
+	defer s.waiterMu.Unlock()
+	delete(s.listeners, id)
 }
 
 func (s *Service) resetListener(id string) {
 	s.waiterMu.Lock()
 	defer s.waiterMu.Unlock()
-	if s.listeners[id] == 0 {
-		delete(s.listeners, id)
+	if state := s.listeners[id]; state != nil && state.active == 0 {
+		state.started = false
+		if state.pending == 0 {
+			delete(s.listeners, id)
+		}
 	}
+}
+
+func (s *Service) canSettleListener(id string, state *listenerState) bool {
+	s.waiterMu.Lock()
+	defer s.waiterMu.Unlock()
+	return s.listeners[id] == state && s.waiterCounts[id] == 0
 }
 
 func (s *Service) withListener(m domain.Member) domain.Member {
 	s.waiterMu.Lock()
-	n, seen := s.listeners[m.MemberID]
+	state := s.listeners[m.MemberID]
+	m.ListenerStarted = state != nil && state.started && !m.IsHuman && !m.Removed && m.Status != domain.StatusOffline
+	m.ListenerActive = m.ListenerStarted && state.active > 0
 	s.waiterMu.Unlock()
-	m.ListenerStarted = seen && !m.IsHuman && !m.Removed && m.Status != domain.StatusOffline
-	m.ListenerActive = m.ListenerStarted && n > 0
 	return m
 }
 
-func (s *Service) listenerExit(m domain.Member) {
-	if !s.changeListener(m, -1) {
-		return
+func (s *Service) listenerExit(m domain.Member, state *listenerState) bool {
+	s.waiterMu.Lock()
+	defer s.waiterMu.Unlock()
+	if s.listeners[m.MemberID] != state || state.active == 0 {
+		return false
 	}
-	// Publish only the listener fields. The member captured on entry may since
-	// have been renamed, muted or taken offline.
-	current := s.withListener(m)
-	s.emit("member.listener", m.RoomSlug, map[string]any{
-		"member_id":        m.MemberID,
-		"listener_active":  current.ListenerActive,
-		"listener_started": current.ListenerStarted,
-	})
+	state.active--
+	if state.active == 0 {
+		// Publish just the listener transition before a new wait can begin.
+		s.emit("member.listener", m.RoomSlug, map[string]any{
+			"member_id":        m.MemberID,
+			"listener_active":  false,
+			"listener_started": true,
+		})
+	}
+	return true
 }

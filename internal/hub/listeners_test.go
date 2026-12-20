@@ -127,6 +127,10 @@ func TestListenerNeedsABlockingMessageWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	observe(false, false)
+	if _, err := svc.SetStatus(ctx, "general", id, domain.StatusOnline); err != nil {
+		t.Fatal(err)
+	}
+	observe(false, false)
 	if _, err := svc.JoinRoom(ctx, domain.JoinRoomInput{Room: "general", AgentName: "Finch", ConversationRef: "review", MemberID: id}); err != nil {
 		t.Fatal(err)
 	}
