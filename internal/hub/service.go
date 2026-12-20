@@ -26,6 +26,7 @@ type Service struct {
 
 	waiterMu     sync.Mutex
 	waiterCounts map[string]int
+	listeners    map[string]int
 
 	wakeMu                 sync.Mutex
 	wakeInFlight           map[string]bool
@@ -96,6 +97,7 @@ func NewService(st *store.Store, opts ...Option) *Service {
 		store:                  st,
 		broker:                 NewEventBroker(),
 		waiterCounts:           make(map[string]int),
+		listeners:              make(map[string]int),
 		wakeInFlight:           make(map[string]bool),
 		wakePendingSeq:         make(map[string]int64),
 		wakeLastRun:            make(map[string]time.Time),
@@ -203,6 +205,9 @@ func (s *Service) snapshotActiveWaiters() map[string]bool {
 }
 
 func (s *Service) emit(evType, roomSlug string, payload any) {
+	if m, ok := payload.(domain.Member); ok {
+		payload = s.withListener(m)
+	}
 	s.broker.Broadcast(domain.WSEvent{
 		Type:     evType,
 		RoomSlug: roomSlug,
@@ -473,6 +478,12 @@ func (s *Service) JoinRoom(ctx context.Context, in domain.JoinRoomInput) (domain
 		s.closeWorker(res.Member.MemberID)
 	}
 	res.OtherActiveRooms = otherActiveRooms
+	s.resetListener(res.Member.MemberID)
+	res.Member = s.withListener(res.Member)
+	for i, m := range res.Members {
+		res.Members[i] = s.withListener(m)
+	}
+	res.EtiquetteHint = domain.WatchHint + res.EtiquetteHint
 	s.emit("member.joined", res.Room.Slug, res.Member)
 	s.emit("room.updated", res.Room.Slug, res.Room)
 	return res, nil
@@ -500,6 +511,9 @@ func (s *Service) WhoIsOnline(ctx context.Context, slug string) (domain.Room, []
 	members, err := s.store.ListMembers(ctx, room.Slug, false)
 	if err != nil {
 		return domain.Room{}, nil, err
+	}
+	for i, m := range members {
+		members[i] = s.withListener(m)
 	}
 	return room, members, nil
 }
@@ -538,7 +552,7 @@ func (s *Service) UpdateMember(ctx context.Context, slug, memberID string, in do
 			TargetMemberID: m.MemberID,
 		})
 	}
-	return m, nil
+	return s.withListener(m), nil
 }
 
 func (s *Service) RemoveMember(ctx context.Context, slug, memberID string) (domain.Member, error) {
@@ -549,6 +563,7 @@ func (s *Service) RemoveMember(ctx context.Context, slug, memberID string) (doma
 	s.ClearTyping(m.RoomSlug, m.MemberID)
 	s.cancelMemberPendingWake(m.MemberID)
 	s.closeWorker(m.MemberID)
+	s.resetListener(m.MemberID)
 	s.emit("member.removed", m.RoomSlug, m)
 	if r, err := s.store.GetRoom(ctx, m.RoomSlug); err == nil {
 		s.emit("room.updated", r.Slug, r)
@@ -663,10 +678,11 @@ func (s *Service) SetStatus(ctx context.Context, slug, memberID string, status d
 	if status == domain.StatusIdle {
 		s.onMemberBecameIdle(ctx, m)
 	}
-	return m, nil
+	return s.withListener(m), nil
 }
 
 func (s *Service) onMemberWentOffline(m domain.Member) {
+	s.resetListener(m.MemberID)
 	s.closeWorker(m.MemberID)
 	s.ClearTyping(m.RoomSlug, m.MemberID)
 	s.cancelMemberPendingWake(m.MemberID)
@@ -706,7 +722,7 @@ func (s *Service) MarkRead(ctx context.Context, slug, memberID string, lastReadS
 	if changed {
 		s.emit("member.updated", m.RoomSlug, m)
 	}
-	return m, nil
+	return s.withListener(m), nil
 }
 
 func (s *Service) DisconnectMCPSession(ctx context.Context, sessionID string) {
@@ -790,6 +806,13 @@ func (s *Service) PostMessageWithHook(ctx context.Context, in domain.PostMessage
 	if !suppressWake {
 		s.broker.NotifyRoom(room.Slug, WaitSignal{IsControl: false})
 		s.scheduleAutoWakeForMessage(room, *res.Message)
+	}
+	if !member.IsHuman {
+		observed := s.withListener(member)
+		res.ListenerActive = &observed.ListenerActive
+		if !observed.ListenerActive && !observed.ListenerStarted && member.ClientType != codexWorkerClient {
+			res.WatchHint = domain.WatchHint
+		}
 	}
 	return res, nil
 }
@@ -1132,7 +1155,8 @@ func (s *Service) WaitForMessages(ctx context.Context, in domain.WaitForMessages
 	}
 	cursorAdvanced := updated.LastDeliveredSeq > member.LastDeliveredSeq
 	member = updated
-	if statusChanged || cursorAdvanced {
+	firstListener := s.changeListener(member, 1)
+	if statusChanged || cursorAdvanced || firstListener {
 		s.emit("member.updated", slug, updated)
 	}
 	if activeChanged {
@@ -1145,6 +1169,7 @@ func (s *Service) WaitForMessages(ctx context.Context, in domain.WaitForMessages
 	timedOut := false
 	suppressDeferTransition := false
 	defer func() {
+		s.listenerExit(member)
 		if s.leaveWait(member.MemberID) == 0 {
 			if suppressDeferTransition {
 				return

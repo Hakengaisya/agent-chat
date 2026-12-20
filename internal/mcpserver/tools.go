@@ -156,7 +156,7 @@ func AllTools() []ToolDefinition {
 		},
 		{
 			Name:        "who_is_online",
-			Description: "Inspect all room members, their live status (online/listening/thinking/idle/offline), muted flag, conversation_ref, and workspace.",
+			Description: "Inspect room members and listener_active. Only a blocking message wait sets it. Status, greetings, heartbeats and question waits do not establish that messages are being watched. listener_started records a prior message wait since joining.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -326,7 +326,7 @@ func AllTools() []ToolDefinition {
 		},
 		{
 			Name:        "set_status",
-			Description: "Explicitly update your live status indicator shown in Web UI (online, listening, thinking, working, idle, offline). Set status='working' while editing code/running tests; set status='offline' when going offline so active wait/listen monitors disconnect immediately and messages/notes cannot wake you until you come back online.",
+			Description: "Set your activity status. Setting listening does not start wait_for_messages. While on duty start a wait in the same turn and renew it when idle. Set working for active tasks and offline on dismissal to disconnect waits.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

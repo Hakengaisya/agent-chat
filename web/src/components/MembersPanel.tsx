@@ -22,6 +22,7 @@ import {
   getClientVisual,
   supportsAutoResume,
 } from "../types/domain";
+import { listenerLabel } from "../listener";
 
 const STATUS_LABELS: Record<Member["status"], string> = {
   listening: "监听中",
@@ -259,7 +260,11 @@ export const MembersPanel: React.FC<MembersPanelProps> = React.memo(({
                   (m.status === "offline" || m.status === "idle") && m.status_reason
                     ? STATUS_REASON_LABELS[m.status_reason] ?? m.status_reason
                     : "";
-                const statusTooltip = `${STATUS_LABELS[m.status] ?? m.status}${statusReasonLabel ? ` · ${statusReasonLabel}` : ""} (${m.status}) · ${cursorSummary}${m.last_seen_at ? ` · last_seen ${m.last_seen_at}` : ""}`;
+                const listener = listenerLabel(m);
+                const effectiveStatus: Member["status"] =
+                  m.status === "listening" && m.listener_active === false ? "online" : m.status;
+                const effectiveStatusLabel = STATUS_LABELS[effectiveStatus] ?? m.status;
+                const statusTooltip = `${effectiveStatusLabel}${statusReasonLabel ? ` · ${statusReasonLabel}` : ""} (${m.status}) · ${cursorSummary}${m.last_seen_at ? ` · last_seen ${m.last_seen_at}` : ""}${listener ? ` · ${listener.detail}` : ""}`;
 
                 return (
                   <div
@@ -273,7 +278,7 @@ export const MembersPanel: React.FC<MembersPanelProps> = React.memo(({
                         title={vis.label}
                       >
                         {vis.monogram}
-                        <span className={`status-dot ${m.status}`} title={`${m.status} · ${cursorSummary}`} />
+                        <span className={`status-dot ${effectiveStatus}`} title={`${effectiveStatus} · ${cursorSummary}`} />
                       </div>
 
                       <div className="member-identity">
@@ -329,11 +334,23 @@ export const MembersPanel: React.FC<MembersPanelProps> = React.memo(({
 
                         <div className="member-sub">
                           <span className="member-status-wrap" title={statusTooltip}>
-                            <span className={`member-status-label ${m.status}`}>
-                              {STATUS_LABELS[m.status] ?? m.status}
+                            <span className={`member-status-label ${effectiveStatus}`}>
+                              {effectiveStatusLabel}
                               {statusReasonLabel ? ` · ${statusReasonLabel}` : ""}
                             </span>
                           </span>
+                          {listener && (
+                            <>
+                              <span className="member-sub-sep" aria-hidden="true">·</span>
+                              <span
+                                className="member-listener-pill"
+                                data-listener={listener.tone}
+                                title={listener.detail}
+                              >
+                                {listener.label}
+                              </span>
+                            </>
+                          )}
                           <span className="member-sub-sep" aria-hidden="true">·</span>
                           <span className="member-role" title={m.role || vis.label}>
                             {m.role || vis.label}

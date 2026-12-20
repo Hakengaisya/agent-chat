@@ -157,6 +157,8 @@ export interface Member {
   conversation_ref: string;
   workspace: string;
   status: MemberStatus;
+  listener_active?: boolean;
+  listener_started?: boolean;
   status_reason?: string;
   muted: boolean;
   auto_wake?: boolean;
@@ -347,6 +349,12 @@ export type WSEvent = { seq?: number } & (
   | { type: "room.deleted"; room_slug: string; ts: string; payload: { slug: string } }
   | { type: "member.joined"; room_slug: string; ts: string; payload: Member }
   | { type: "member.updated"; room_slug: string; ts: string; payload: Member }
+  | {
+      type: "member.listener";
+      room_slug: string;
+      ts: string;
+      payload: { member_id: string; listener_active: boolean; listener_started: boolean };
+    }
   | { type: "member.removed"; room_slug: string; ts: string; payload: Member }
   | { type: "member.typing"; room_slug: string; ts: string; payload: TypingEvent }
   | { type: "member.wake_failed"; room_slug: string; ts: string; payload: WakeFailedEvent }
@@ -525,6 +533,24 @@ export function parseWSEvent(raw: unknown): WSEvent | null {
       break;
     case "member.updated":
       parsed = isMember(payload) ? { type: "member.updated", room_slug: roomSlug, ts: raw.ts, payload } : null;
+      break;
+    case "member.listener":
+      parsed =
+        isRecord(payload) &&
+        typeof payload.member_id === "string" &&
+        typeof payload.listener_active === "boolean" &&
+        typeof payload.listener_started === "boolean"
+          ? {
+              type: "member.listener",
+              room_slug: roomSlug,
+              ts: raw.ts,
+              payload: {
+                member_id: payload.member_id,
+                listener_active: payload.listener_active,
+                listener_started: payload.listener_started,
+              },
+            }
+          : null;
       break;
     case "member.removed":
       parsed = isMember(payload) ? { type: "member.removed", room_slug: roomSlug, ts: raw.ts, payload } : null;
