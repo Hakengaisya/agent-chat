@@ -14,6 +14,9 @@ try {
   const listenerMod = await server.ssrLoadModule("/src/listener.ts");
   const domainMod = await server.ssrLoadModule("/src/types/domain.ts");
   const listenerLabel = listenerMod.listenerLabel as (m: Partial<Member>) => ListenerLabel | undefined;
+  const deliveryGap = listenerMod.deliveryGap as (
+    m: Pick<Member, "is_human" | "removed" | "last_read_seq" | "last_delivered_seq">,
+  ) => string | undefined;
   const parseWSEvent = domainMod.parseWSEvent as (raw: unknown) => WSEvent | null;
 
   assert.equal(listenerLabel({ is_human: true, status: "online", listener_active: false }), undefined);
@@ -27,7 +30,7 @@ try {
     listenerLabel({ status: "listening", listener_active: true, listener_started: true }),
     {
       label: "Listening",
-      detail: "A client is waiting for messages in this channel.",
+      detail: "A message wait is open. Check the client for notification delivery and the conversation for a response.",
       tone: "active",
     },
   );
@@ -114,7 +117,17 @@ try {
   }
   console.log("PASS: parseWSEvent accepts valid member.listener events and rejects malformed payloads");
 
-  console.log("All 3 listener verification cases passed.");
+  const baseMember = { is_human: false, removed: false, last_read_seq: 43, last_delivered_seq: 47 };
+  assert.match(deliveryGap(baseMember) ?? "", /Read through #43\. Delivery reached #47\./);
+  assert.equal(deliveryGap({ ...baseMember, last_delivered_seq: undefined }), undefined);
+  assert.equal(deliveryGap({ ...baseMember, last_delivered_seq: 43 }), undefined);
+  assert.equal(deliveryGap({ ...baseMember, last_read_seq: 48 }), undefined);
+  assert.equal(deliveryGap({ ...baseMember, last_read_seq: -1 }), undefined);
+  assert.equal(deliveryGap({ ...baseMember, removed: true }), undefined);
+  assert.equal(deliveryGap({ ...baseMember, is_human: true }), undefined);
+  console.log("PASS: deliveryGap flags only live non-human seats where delivery leads read cursor");
+
+  console.log("All 4 listener verification cases passed.");
 } finally {
   await server.close();
 }

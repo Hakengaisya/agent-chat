@@ -25,6 +25,9 @@ func TestGroupchatDocsCodexDesktopForegroundWatch(t *testing.T) {
 	}
 
 	required := []string{
+		"OMP watch duty",
+		"Antigravity Desktop/IDE watch duty",
+		"two separate wakes",
 		"Codex Desktop",
 		"Scope boundary",
 		"outside room/watch duty",

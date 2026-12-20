@@ -22,7 +22,7 @@ import {
   getClientVisual,
   supportsAutoResume,
 } from "../types/domain";
-import { listenerLabel } from "../listener";
+import { deliveryGap, listenerLabel } from "../listener";
 
 const STATUS_LABELS: Record<Member["status"], string> = {
   listening: "监听中",
@@ -261,10 +261,15 @@ export const MembersPanel: React.FC<MembersPanelProps> = React.memo(({
                     ? STATUS_REASON_LABELS[m.status_reason] ?? m.status_reason
                     : "";
                 const listener = listenerLabel(m);
+                const gap = deliveryGap(m);
+                const staleNote =
+                  m.status_reason === "stale_timeout"
+                    ? "Last activity records what the Hub observed. Check the client's wait and notification history to find when it stopped responding."
+                    : "";
                 const effectiveStatus: Member["status"] =
                   m.status === "listening" && m.listener_active === false ? "online" : m.status;
                 const effectiveStatusLabel = STATUS_LABELS[effectiveStatus] ?? m.status;
-                const statusTooltip = `${effectiveStatusLabel}${statusReasonLabel ? ` · ${statusReasonLabel}` : ""} (${m.status}) · ${cursorSummary}${m.last_seen_at ? ` · last_seen ${m.last_seen_at}` : ""}${listener ? ` · ${listener.detail}` : ""}`;
+                const statusTooltip = `${effectiveStatusLabel}${statusReasonLabel ? ` · ${statusReasonLabel}` : ""} (${m.status}) · ${cursorSummary}${m.last_seen_at ? ` · last_seen ${m.last_seen_at}` : ""}${listener ? ` · ${listener.detail}` : ""}${gap ? ` · ${gap}` : ""}${staleNote ? ` · ${staleNote}` : ""}`;
 
                 return (
                   <div
@@ -348,6 +353,14 @@ export const MembersPanel: React.FC<MembersPanelProps> = React.memo(({
                                 title={listener.detail}
                               >
                                 {listener.label}
+                              </span>
+                            </>
+                          )}
+                          {gap && (
+                            <>
+                              <span className="member-sub-sep" aria-hidden="true">·</span>
+                              <span className="member-delivery-gap" title={gap}>
+                                Delivered #{deliveredSeq} &gt; read #{m.last_read_seq}
                               </span>
                             </>
                           )}

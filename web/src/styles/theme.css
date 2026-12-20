@@ -4119,3 +4119,17 @@ button:disabled {
   border-color: color-mix(in srgb, var(--signal-thinking) 35%, transparent);
   background: var(--signal-decision-bg);
 }
+
+.member-delivery-gap {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.5;
+  white-space: nowrap;
+  color: var(--signal-thinking);
+  border: 1px solid color-mix(in srgb, var(--signal-thinking) 35%, transparent);
+  background: var(--signal-decision-bg);
+}

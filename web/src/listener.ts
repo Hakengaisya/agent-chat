@@ -11,6 +11,24 @@ export interface ListenerLabel {
   tone: "active" | "turn" | "wake" | "gap";
 }
 
+export function deliveryGap(
+  m: Pick<Member, "is_human" | "removed" | "last_read_seq" | "last_delivered_seq">,
+): string | undefined {
+  const delivered = m.last_delivered_seq;
+  if (
+    m.is_human ||
+    m.removed ||
+    delivered == null ||
+    !Number.isSafeInteger(delivered) ||
+    !Number.isSafeInteger(m.last_read_seq) ||
+    m.last_read_seq < 0 ||
+    delivered <= m.last_read_seq
+  ) {
+    return undefined;
+  }
+  return `Read through #${m.last_read_seq}. Delivery reached #${delivered}. Check the conversation for a reply before retrying.`;
+}
+
 export function listenerLabel(m: Presence): ListenerLabel | undefined {
   if (m.is_human || m.removed || m.status === "offline" || m.muted || m.listener_active === undefined) {
     return undefined;
@@ -18,7 +36,7 @@ export function listenerLabel(m: Presence): ListenerLabel | undefined {
   if (m.listener_active) {
     return {
       label: "Listening",
-      detail: "A client is waiting for messages in this channel.",
+      detail: "A message wait is open. Check the client for notification delivery and the conversation for a response.",
       tone: "active",
     };
   }
