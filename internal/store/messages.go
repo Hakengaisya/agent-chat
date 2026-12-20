@@ -993,7 +993,7 @@ func (s *Store) EditMessage(ctx context.Context, in domain.EditMessageInput) (do
 		}
 		mentions := domain.ResolveMentions(content, nil, roster)
 		mentionsOnly := msg.MentionsOnly
-		if msg.AuthorIsHuman && msg.Kind != domain.KindPass && msg.Kind != domain.KindSystem {
+		if msg.AuthorIsHuman && !msg.NoBroadcastWake && msg.Kind != domain.KindPass && msg.Kind != domain.KindSystem {
 			if mentions, mentionsOnly, err = addressHumanChat(ctx, tx, slug, msg.ReplyToSeq, msg.MemberID, roster, mentions); err != nil {
 				return err
 			}

@@ -810,9 +810,9 @@ func runSend(args []string) error {
 	}
 
 	req := client.PostRequest{
-		Content:      *content,
-		Kind:         domain.MessageKind(*kind),
-		Mentions:     mentions,
+		Content:       *content,
+		Kind:          domain.MessageKind(*kind),
+		Mentions:      mentions,
 		CommitSHA:     *commitSHA,
 		ReviewStatus:  domain.ReviewStatus(*reviewStatus),
 		AttachmentIDs: attachmentIDs,

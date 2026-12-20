@@ -1,4 +1,4 @@
-import React, { useSyncExternalStore } from "react";
+import React, { useState, useSyncExternalStore } from "react";
 import {
   formatFullDateTime,
   formatRelativeTime,
@@ -19,6 +19,7 @@ export const RelativeTime: React.FC<RelativeTimeProps> = React.memo(({
   style,
   prefix,
 }) => {
+  const [expanded, setExpanded] = useState(false);
   const label = useSyncExternalStore(
     subscribeRelativeClock,
     () => formatRelativeTime(iso, getRelativeClockNow()),
@@ -26,10 +27,27 @@ export const RelativeTime: React.FC<RelativeTimeProps> = React.memo(({
   );
   const full = formatFullDateTime(iso);
   const title = prefix ? `${prefix} ${full}` : full;
+  const cls = className ? `relative-time ${className}` : "relative-time";
 
   return (
-    <time className={className} style={style} dateTime={iso} title={title}>
-      {label}
+    <time
+      className={cls}
+      style={style}
+      dateTime={iso}
+      title={title}
+      tabIndex={0}
+      role="button"
+      aria-label={title}
+      aria-pressed={expanded}
+      onClick={() => setExpanded((v) => !v)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          setExpanded((v) => !v);
+        }
+      }}
+    >
+      {expanded ? full : label}
     </time>
   );
 });

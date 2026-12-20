@@ -4133,3 +4133,13 @@ button:disabled {
   border: 1px solid color-mix(in srgb, var(--signal-thinking) 35%, transparent);
   background: var(--signal-decision-bg);
 }
+
+.relative-time {
+  cursor: pointer;
+  border-radius: 3px;
+}
+
+.relative-time:focus-visible {
+  outline: 1px solid var(--signal-accent);
+  outline-offset: 2px;
+}

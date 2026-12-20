@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 
 const server = await createServer({
@@ -10,6 +12,7 @@ const server = await createServer({
 
 try {
   const mod = await server.ssrLoadModule("/src/relativeTime.ts");
+  const { RelativeTime } = await server.ssrLoadModule("/src/components/RelativeTime.tsx");
   const formatRelativeTime = mod.formatRelativeTime as (iso: string, nowMs?: number) => string;
   const formatFullDateTime = mod.formatFullDateTime as (
     iso: string,
@@ -67,7 +70,17 @@ try {
   );
   console.log("PASS 3: full date/time/seconds/UTC offset tooltip formats across time zones");
 
-  console.log("All 3 relative time verification cases passed.");
+  const ssrHtml = renderToStaticMarkup(
+    React.createElement(RelativeTime, { iso: sample, prefix: "Sent" }),
+  );
+  assert.ok(ssrHtml.includes('tabindex="0"'));
+  assert.ok(ssrHtml.includes('role="button"'));
+  assert.ok(ssrHtml.includes('aria-pressed="false"'));
+  assert.ok(ssrHtml.includes('aria-label="Sent '));
+  assert.ok(ssrHtml.includes('class="relative-time"'));
+  console.log("PASS 4: RelativeTime SSR exposes focusable toggle semantics and full aria-label");
+
+  console.log("All 4 relative time verification cases passed.");
 } finally {
   await server.close();
 }
